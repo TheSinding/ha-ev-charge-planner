@@ -3,13 +3,22 @@
     "step": {
       "user": {
         "title": "Fabia Charge Controller (shadow mode)",
-        "description": "Choose existing entities. The controller only reports hypothetical decisions.",
+        "description": "Choose existing entities. The controller only reports hypothetical decisions. For routine Solar Surplus, fill in both power sensors and both calibration values, or leave all four blank for reserve-only shadow mode.",
         "data": {
           "battery": "Battery level (percent)",
           "at_home": "At-home binary sensor or device tracker",
-          "plugged_in": "Plugged-in binary sensor"
+          "plugged_in": "Plugged-in binary sensor",
+          "grid_power": "Signed grid power (positive import, negative export)",
+          "charger_power": "Fabia charging power (zero when idle)",
+          "minimum_surplus_w": "Minimum Solar Surplus for a start",
+          "wall_kwh_per_percent": "Calibrated wall energy per battery percentage point"
         }
       }
+    },
+    "error": {
+      "incomplete_solar_configuration": "Fill in all four solar fields or leave them all blank.",
+      "same_power_sensor": "Select distinct grid and Fabia charging power sensors.",
+      "invalid_solar_calibration": "Solar calibration values must be finite and greater than zero."
     },
     "abort": {
       "already_configured": "Fabia is already configured."
