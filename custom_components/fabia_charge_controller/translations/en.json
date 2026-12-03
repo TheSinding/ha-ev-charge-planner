@@ -2,17 +2,24 @@
   "options": {
     "step": {
       "init": {
-        "title": "Full by timing (shadow estimates)",
-        "description": "Use measured wall energy per battery percentage point, a conservative achievable charge rate, and an allowance for finishing. This does not enable charging commands.",
+        "title": "Routine grid top-up and Full by (shadow estimates)",
+        "description": "For Full by, enter all three departure timing values. Leave them blank if you do not use Full by. These options do not enable charging commands.",
         "data": {
+          "price_ceiling_dkk_per_kwh": "Routine grid price ceiling (DKK/kWh, including VAT)",
+          "wall_kwh_per_percent": "Estimated wall energy per battery percentage point (kWh/%)",
           "departure_wall_kwh_per_percent": "Departure wall energy per battery percentage point",
           "departure_conservative_kw": "Conservative charging rate",
           "departure_finish_allowance_minutes": "Finish allowance"
+        },
+        "data_description": {
+          "price_ceiling_dkk_per_kwh": "Leave blank to disable routine grid recommendations. Negative values are allowed.",
+          "wall_kwh_per_percent": "Use a measured or validated value. Routine grid windows are not estimated without it."
         }
       }
     },
     "error": {
-      "invalid_departure_timing": "Enter finite values within the displayed bounds."
+      "invalid_number": "Enter a finite number. Wall energy must be positive.",
+      "invalid_departure_timing": "Enter all three Full by timing values within the displayed bounds, or leave all three blank."
     }
   },
   "config": {
