@@ -17,6 +17,68 @@ LOCATION = "device_tracker.simulated_fabia"
 PLUG = "binary_sensor.simulated_fabia_plug"
 GRID = "sensor.simulated_grid_power"
 CHARGER = "sensor.simulated_fabia_charger_power"
+MANUAL_OVERRIDE = "select.fabia_manual_override"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_shadow_manual_override_hands_control_back_to_automatic_and_resets_on_unplug(hass):
+    hass.states.async_set(BATTERY, "65")
+    hass.states.async_set(LOCATION, "home")
+    hass.states.async_set(PLUG, "on")
+    hass.states.async_set(CHARGER, "0", {"unit_of_measurement": "W"})
+    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    installed = await hass.config_entries.flow.async_configure(form["flow_id"], {
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "charger_power": CHARGER,
+    })
+    assert installed["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    mode = hass.states.get(MANUAL_OVERRIDE)
+    assert mode.state == "Automatic"
+    assert mode.attributes["options"] == ["Automatic", "Charge now", "Pause"]
+    assert hass.states.get(DECISION).state == "would_wait"
+    user_call = hass.services.async_call
+
+    async def choose(option):
+        await user_call("select", "select_option", {"entity_id": MANUAL_OVERRIDE, "option": option},
+                        blocking=True)
+        await hass.async_block_till_done()
+        assert hass.states.get(DECISION).attributes["manual_override"] == option
+
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as integration_call:
+        await choose("Charge now")
+        decision = hass.states.get(DECISION)
+        assert decision.state == "would_charge_now"
+        assert decision.attributes["target_percent"] == 80
+        assert decision.attributes["hypothetical"] is True
+        await choose("Automatic")
+        assert hass.states.get(DECISION).state == "would_wait"
+
+        hass.states.async_set(BATTERY, "44")
+        await hass.async_block_till_done()
+        await choose("Pause")
+        assert hass.states.get(DECISION).state == "would_wait"
+        hass.states.async_set(CHARGER, "1800", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        assert hass.states.get(DECISION).state == "would_pause"
+        await choose("Automatic")
+        assert hass.states.get(DECISION).state == "would_charge_now"
+        await choose("Pause")
+        hass.states.async_set(PLUG, "unavailable")
+        await hass.async_block_till_done()
+        assert hass.states.get(MANUAL_OVERRIDE).state == "Pause"
+        assert await hass.config_entries.async_reload(installed["result"].entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get(MANUAL_OVERRIDE).state == "Pause"
+        assert hass.states.get(DECISION).state == "would_wait"
+
+        # Observe the unplug even if HA already has the next plug state queued.
+        hass.states.async_set(PLUG, "off")
+        hass.states.async_set(PLUG, "on")
+        await hass.async_block_till_done()
+        assert hass.states.get(MANUAL_OVERRIDE).state == "Automatic"
+        assert hass.states.get(DECISION).state == "would_charge_now"
+        integration_call.assert_not_called()
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -236,6 +298,68 @@ async def test_shadow_full_by_starts_at_latest_safe_start_then_expires(hass, fre
             assert decision.state == action
             assert decision.attributes.get("deadline_infeasible") is infeasible
         assert "departure_deadline" not in hass.states.get(DECISION).attributes
+        integration_call.assert_not_called()
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_shadow_pause_warns_when_full_by_becomes_infeasible(
+    hass, freezer, hass_ws_client, hass_owner_user,
+):
+    start = datetime(2026, 12, 3, 8, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    hass.states.async_set(BATTERY, "80")
+    hass.states.async_set(LOCATION, "home")
+    hass.states.async_set(PLUG, "on")
+    assert await async_setup_component(hass, "input_datetime", {"input_datetime": {
+        "fabia_full_by": {"has_date": True, "has_time": True, "initial": "2026-12-03T11:00:00+00:00"},
+    }})
+    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    installed = await hass.config_entries.flow.async_configure(form["flow_id"], {
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
+    })
+    await hass.async_block_till_done()
+    options = await hass.config_entries.options.async_init(installed["result"].entry_id)
+    await hass.config_entries.options.async_configure(options["flow_id"], {
+        "departure_wall_kwh_per_percent": 0.5,
+        "departure_conservative_kw": 5,
+        "departure_finish_allowance_minutes": 30,
+    })
+    await hass.async_block_till_done()
+    user_call = hass.services.async_call
+    token = await hass.auth.async_create_refresh_token(hass_owner_user, client_id="http://localhost")
+    client = await hass_ws_client(hass, hass.auth.async_create_access_token(token))
+
+    async def choose(option):
+        await user_call("select", "select_option", {"entity_id": MANUAL_OVERRIDE, "option": option},
+                        blocking=True)
+        await hass.async_block_till_done()
+
+    async def notifications(message_id):
+        await client.send_json({"id": message_id, "type": "persistent_notification/get"})
+        response = await client.receive_json()
+        assert response["success"]
+        return response["result"]
+
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as integration_call:
+        await choose("Pause")
+        assert hass.states.get(DECISION).attributes["deadline_infeasible"] is False
+        assert not await notifications(1)
+
+        now = start + timedelta(minutes=31)
+        freezer.move_to(now)
+        async_fire_time_changed(hass, now)
+        await hass.async_block_till_done()
+        decision = hass.states.get(DECISION)
+        assert decision.state == "would_wait"
+        assert decision.attributes["deadline_infeasible"] is True
+        assert decision.attributes["departure_windows"] == []
+        assert hass.states.get(MANUAL_OVERRIDE).state == "Pause"
+        warning, = await notifications(2)
+        assert "Pause" in warning["message"] and "Required Full Departure" in warning["message"]
+
+        await choose("Automatic")
+        assert hass.states.get(DECISION).state == "would_charge_now"
+        assert not await notifications(3)
         integration_call.assert_not_called()
 
 

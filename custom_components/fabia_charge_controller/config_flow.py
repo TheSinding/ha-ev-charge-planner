@@ -29,7 +29,7 @@ class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
             power_keys = ("grid_power", "charger_power")
             calibration_keys = ("minimum_surplus_w", "wall_kwh_per_percent")
             solar_keys = set(power_keys + calibration_keys)
-            if not solar_keys.intersection(user_input):
+            if not (solar_keys - {"charger_power"}).intersection(user_input):
                 return self.async_create_entry(title="Fabia", data=user_input)
             if not solar_keys.issubset(user_input):
                 errors["base"] = "incomplete_solar_configuration"

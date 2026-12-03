@@ -9,7 +9,7 @@ from custom_components.fabia_charge_controller.departure import (
     plan_departure,
 )
 from custom_components.fabia_charge_controller.grid_prices import GridPriceSlot
-from custom_components.fabia_charge_controller.planner import Observations
+from custom_components.fabia_charge_controller.planner import ManualOverride, Observations
 
 NOW = datetime(2026, 12, 3, 8, tzinfo=UTC)
 TIMING = DepartureTiming(0.5, 5, timedelta(minutes=30))
@@ -65,6 +65,45 @@ def test_infeasible_departure_recommends_charging_as_soon_as_eligible(home, plug
     assert plan.latest_safe_start == at(-1.5)
     assert plan.predicted_finish == (at(2.5) if action == "charge_now" else None)
     assert "infeasible" in plan.reason
+
+
+def test_charge_now_uses_the_full_departure_target_without_waiting_for_cheaper_slots():
+    slots = [GridPriceSlot(at(0), at(2), 8), GridPriceSlot(at(2), at(4), 1)]
+    request = DepartureRequest(100, at(5))
+    plan = plan_departure(
+        Observations(80, True, True), request, TIMING, NOW, slots,
+        manual_override=ManualOverride.CHARGE_NOW,
+    )
+    assert plan.action == "charge_now"
+    assert plan.target_percent == 100
+    assert plan.windows == (slots[0],)
+    assert plan.predicted_finish == at(2.5)
+    assert plan.estimated_grid_cost_dkk == 80
+
+    full = plan_departure(
+        Observations(100, True, True, charger_power_w=1800), request, TIMING, NOW, slots,
+        manual_override=ManualOverride.CHARGE_NOW,
+    )
+    assert full.action == "pause"
+    assert not full.windows
+
+
+@pytest.mark.parametrize(("hours", "charger", "action", "infeasible"), [
+    (3, 0, "wait", False), (2, 0, "wait", True), (2, 1800, "pause", True),
+])
+def test_pause_never_schedules_a_departure_start_even_if_it_makes_the_deadline_infeasible(
+    hours, charger, action, infeasible,
+):
+    plan = plan_departure(
+        Observations(80, True, True, charger_power_w=charger), DepartureRequest(100, at(hours)),
+        TIMING, NOW, [], manual_override=ManualOverride.PAUSE,
+    )
+    assert plan.action == action
+    assert plan.deadline_infeasible is infeasible
+    assert plan.latest_safe_start == at(hours - 2.5)
+    assert not plan.windows
+    assert plan.predicted_finish is None
+    assert "Pause" in plan.reason
 
 
 def test_late_finish_still_estimates_cost_when_the_actual_windows_are_priced():

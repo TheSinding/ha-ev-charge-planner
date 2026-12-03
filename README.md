@@ -14,7 +14,7 @@ A shadow-only Home Assistant custom integration for Fabia’s 45% Minimum Charge
    | Plugged in | A binary sensor (`on` when plugged in, `off` otherwise). |
 
    If a source uses different states, map it with a read-only Template helper. Configure these three sources or templates to report unavailable when their readings cannot be trusted; the adapter does not independently verify their age.
-3. For Solar Surplus, fill in all four optional fields. Leave them blank to keep reserve-only behavior. For an existing reserve-only entry, remove and re-add the integration to configure solar.
+3. For Solar Surplus, fill in all four optional fields. To recognize an ongoing charge without enabling solar planning, fill in only **Fabia charging power**. For an existing reserve-only entry, remove and re-add the integration to configure power inputs.
 
    | Input | Local configuration |
    | --- | --- |
@@ -48,6 +48,14 @@ Do not include fixed subscriptions or separately assessed invoice tax. The contr
 
 Below 45%, the reserve still takes priority. For the remaining energy, Full by chooses the cheapest adequate known grid windows without applying a routine ceiling. If known slots cannot cover the required charging time, it schedules a continuous fallback by the latest safe start. An infeasible departure recommends charging as soon as the car is verifiably home and plugged in and its battery level is known. When configured, measured Solar Surplus may provide charging while the grid plan would wait; only observed battery progress reduces estimated grid need. Forecast solar does not enter the calculation. All recommendations and finish times are hypothetical; they do not prove that the electrical headroom or charge rate is available.
 
+## Manual Override (shadow only)
+
+Use `select.fabia_manual_override` to choose **Automatic**, **Charge now**, or **Pause**. The chosen mode appears as `manual_override` on the decision sensor; `mode` remains `shadow`.
+
+- **Automatic** hands the recommendation back to the planner.
+- **Charge now** skips price and solar waiting, but still requires a verified home connection and battery level. It targets 80% or the active Full by target. It does not relax electrical limits or enable charging commands.
+- **Pause** blocks hypothetical starts and shows `would_pause` if a fresh power reading confirms charging while Fabia is home and plugged in. Without a trusted reading it shows `would_wait`. A confirmed unplug resets Pause to Automatic; unavailable plug data does not. When a Full by deadline becomes infeasible during Pause, HA shows a persistent notification and leaves Pause in effect.
+
 ## Local verification
 
 With [uv](https://docs.astral.sh/uv/) installed, run from the repository root:
@@ -56,4 +64,4 @@ With [uv](https://docs.astral.sh/uv/) installed, run from the repository root:
 uvx --python 3.13 --with pytest-homeassistant-custom-component==0.13.316 --with pynordpool==0.3.2 python -m pytest -q
 ```
 
-The first run may download test dependencies from PyPI. Add `--offline` after `uvx` once cached. The suite runs the pure planner and loads the integration into an in-process HA Core 2026.2.3 with synthetic telemetry, simulated Nord Pool responses, and local test automations. IP sockets are disabled during tests; no HA server, credentials, or hardware are needed. The decision smoke tests check the setup flow, state updates, solar qualification (including dips reported in a burst), expiry, observed battery progress, unload, zero service calls without Nord Pool, and unchanged on/off states for the test automations. The price tests allow only the read-only Nord Pool price action, using its real HA action schema with simulated responses. These tests do not verify a HACS download, a browser session, the live tariff and rate feeds, or Fabia’s real telemetry, calibration or automations.
+The first run may download test dependencies from PyPI. Add `--offline` after `uvx` once cached. The suite runs the pure planner and loads the integration into an in-process HA Core 2026.2.3 with synthetic telemetry, simulated Nord Pool responses, and local test automations. IP sockets are disabled during tests; no HA server, credentials, or hardware are needed. The decision smoke tests check the setup flow, state updates, solar qualification (including dips reported in a burst), expiry, observed battery progress, unload, zero service calls without Nord Pool, and unchanged on/off states for the test automations. The Manual Override smoke tests also exercise the native select, unplug reset, and deadline notification with zero integration service calls. The price tests allow only the read-only Nord Pool price action, using its real HA action schema with simulated responses. These tests do not verify a HACS download, a browser session, the live tariff and rate feeds, or Fabia’s real telemetry, calibration or automations.
