@@ -1,16 +1,22 @@
-"""Publish the hypothetical reserve decision as a Home Assistant sensor."""
+"""Publish the hypothetical reserve decision and upcoming grid prices."""
+
+from datetime import timedelta
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.const import STATE_HOME, STATE_NOT_HOME, STATE_OFF, STATE_ON
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event
 
+from .grid_price_sensor import FabiaGridPriceSensor
 from .planner import Observations, ReservePolicy, plan_reserve
+
+SCAN_INTERVAL = timedelta(minutes=15)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    """Add the shadow decision sensor."""
+    """Add the shadow decision and grid price sensors."""
     async_add_entities([FabiaDecisionSensor(entry.data)])
+    async_add_entities([FabiaGridPriceSensor()], update_before_add=True)
 
 
 class FabiaDecisionSensor(SensorEntity):
