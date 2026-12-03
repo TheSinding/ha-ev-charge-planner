@@ -26,12 +26,26 @@ A shadow-only Home Assistant custom integration for Fabia’s 45% Minimum Charge
    Both power sensors must report `W` or `kW` and refresh at least every 60 seconds, even if the value is unchanged. The decision checks report age on updates and every 15 seconds. Have sources mark bad underlying readings unavailable rather than repeatedly reporting cached values. Missing, invalid or stale power is not usable surplus.
 4. In **Developer tools → States**, find `sensor.fabia_charge_decision`. Below 45% with a verified home connection, it shows `would_charge_now` regardless of solar. Between 45% and 80% with solar configured, `would_charge_solar` requires two minutes of usable surplus; a dip resets qualification. An observed charge may show `would_continue_solar` if it is not importing, or `would_pause` if continuing at the observed draw would import. At 80%, it no longer recommends charging. The sensor always shows `mode: shadow`, `hypothetical: true`, a reason and the target. For eligible observations with solar configured it also shows `solar_surplus_w` (Fabia draw minus signed grid power, floored at zero) and `remaining_wall_kwh` (from the latest battery percentage to the current target). Unavailable estimates are not shown as zero. Neither tariff scheduling nor per-phase current recommendations are implemented, and no export savings are estimated.
 
+## Upcoming grid prices
+
+`sensor.fabia_grid_prices` shows the count of fully priced slots from now through the end of tomorrow in Copenhagen. Its `slots` preserve Nord Pool's published start/end times in UTC and report VAT-inclusive `price_dkk_per_kwh` (or `null`). `coverage_window` defines the horizon and `gaps` lists intervals without a complete price, including unpublished hours. A count of zero means no known slots, not free energy.
+
+The sensor refreshes on setup and every 15 minutes. It requires one configured Nord Pool integration entry and uses only its read-only `get_prices_for_date` action for DK1 in DKK. Flow Elnet tariffs come from `sensor.flow_elnet_tariff_cache` (`records`), not the live price sensor. Provide verified additional rates through a read-only sensor named `sensor.fabia_grid_variable_rates`, with an available state and a `records` attribute containing a list of mappings:
+
+| Record field | Expected value |
+| --- | --- |
+| `valid_from`, `valid_to` | ISO 8601 timestamps with UTC offsets; start inclusive, end exclusive. Use only a verified effective period. |
+| `energinet_system`, `energinet_transmission` | Each applicable Energinet variable rate in DKK/kWh excluding VAT. |
+| `ewii_variable` | Sum of the applicable EWII variable per-kWh charges in DKK/kWh excluding VAT. |
+
+Do not include fixed subscriptions or separately assessed invoice tax. The controller adds 25% VAT once to the spot price (converted from DKK/MWh) and the pre-VAT variable charges. No Energinet or EWII rate values are bundled; missing, expired, or ambiguous inputs remain unknown. The price sensor does not change the reserve recommendation or control charging.
+
 ## Local verification
 
 With [uv](https://docs.astral.sh/uv/) installed, run from the repository root:
 
 ```sh
-uvx --python 3.13 --with pytest-homeassistant-custom-component==0.13.316 python -m pytest -q
+uvx --python 3.13 --with pytest-homeassistant-custom-component==0.13.316 --with pynordpool==0.3.2 python -m pytest -q
 ```
 
-The first run may download test dependencies from PyPI. Add `--offline` after `uvx` once cached. The suite runs the pure planner and loads the integration into an in-process HA Core 2026.2.3 with synthetic telemetry and local test automations. IP sockets are disabled during tests; no HA server, credentials, or hardware are needed. The smoke tests check the setup flow, state updates, solar qualification and expiry, observed battery progress, unload, zero service calls, and unchanged on/off states for the test automations. They do not verify a HACS download, a browser session, or Fabia’s real telemetry, calibration or automations.
+The first run may download test dependencies from PyPI. Add `--offline` after `uvx` once cached. The suite runs the pure planner and loads the integration into an in-process HA Core 2026.2.3 with synthetic telemetry, simulated Nord Pool responses, and local test automations. IP sockets are disabled during tests; no HA server, credentials, or hardware are needed. The decision smoke tests check the setup flow, state updates, solar qualification (including dips reported in a burst), expiry, observed battery progress, unload, zero service calls without Nord Pool, and unchanged on/off states for the test automations. The price tests allow only the read-only Nord Pool price action, using its real HA action schema with simulated responses. These tests do not verify a HACS download, a browser session, the live tariff and rate feeds, or Fabia’s real telemetry, calibration or automations.

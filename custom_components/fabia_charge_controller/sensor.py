@@ -1,4 +1,4 @@
-"""Publish hypothetical charging decisions as a Home Assistant sensor."""
+"""Publish hypothetical charging decisions and upcoming grid prices."""
 
 from datetime import datetime, timedelta
 
@@ -18,14 +18,17 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from .grid_price_sensor import FabiaGridPriceSensor
 from .planner import Observations, ReservePolicy, SolarPolicy, plan_reserve
 
 POWER_MAX_AGE = timedelta(seconds=60)
+SCAN_INTERVAL = timedelta(minutes=15)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    """Add the shadow decision sensor."""
+    """Add the shadow decision and grid price sensors."""
     async_add_entities([FabiaDecisionSensor(entry.data)])
+    async_add_entities([FabiaGridPriceSensor()], update_before_add=True)
 
 
 class FabiaDecisionSensor(SensorEntity):
