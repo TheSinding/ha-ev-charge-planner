@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+from homeassistant.components import persistent_notification
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
@@ -14,6 +15,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import State, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import (
     async_track_point_in_utc_time,
     async_track_state_change_event,
@@ -22,20 +24,22 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from . import MANUAL_OVERRIDE_CHANGED
 from .departure import DepartureRequest, DepartureTiming, plan_departure
 from .grid_price_sensor import FabiaGridPriceSensor
 from .grid_prices import GridPriceSlot
-from .planner import Observations, ReservePolicy, SolarPolicy, plan_reserve
+from .planner import ManualOverride, Observations, ReservePolicy, SolarPolicy, plan_reserve
 
 FULL_BY = "input_datetime.fabia_full_by"
 GRID_PRICES = "sensor.fabia_grid_prices"
+PAUSE_WARNING = "fabia_pause_deadline_infeasible"
 POWER_MAX_AGE = timedelta(seconds=60)
 SCAN_INTERVAL = timedelta(minutes=15)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     """Add the shadow decision and grid price sensors."""
-    async_add_entities([FabiaDecisionSensor(entry.data, entry.options)])
+    async_add_entities([FabiaDecisionSensor(entry)])
     async_add_entities([FabiaGridPriceSensor()], update_before_add=True)
 
 
@@ -46,7 +50,9 @@ class FabiaDecisionSensor(SensorEntity):
     _attr_unique_id = "fabia_charge_decision"
     _attr_should_poll = False
 
-    def __init__(self, entity_ids, options):
+    def __init__(self, entry):
+        self._entry = entry
+        entity_ids, options = entry.data, entry.options
         self._battery = entity_ids["battery"]
         self._location = entity_ids["at_home"]
         self._plug = entity_ids["plugged_in"]
@@ -60,6 +66,7 @@ class FabiaDecisionSensor(SensorEntity):
         self._policy = ReservePolicy(solar=solar)
         self._previous = None
         self._departure_timer = None
+        self._warned_deadline = None
         self._departure_timing = (
             DepartureTiming(
                 options["departure_wall_kwh_per_percent"],
@@ -74,8 +81,9 @@ class FabiaDecisionSensor(SensorEntity):
         if self._departure_timing is not None:
             inputs.extend((FULL_BY, GRID_PRICES))
             self.async_on_remove(self._cancel_departure_timer)
-        if self._policy.solar is not None:
-            power_inputs = [self._grid_power, self._charger_power]
+            self.async_on_remove(self._clear_pause_warning)
+        power_inputs = [key for key in (self._grid_power, self._charger_power) if key]
+        if power_inputs:
             inputs.extend(power_inputs)
             self.async_on_remove(
                 async_track_state_report_event(self.hass, power_inputs, self._input_changed)
@@ -87,7 +95,14 @@ class FabiaDecisionSensor(SensorEntity):
         for entity_id in inputs:
             if (state := self.hass.states.get(entity_id)) is not None:
                 self._input_states[entity_id] = (state, state.last_reported)
+        self.async_on_remove(
+            async_dispatcher_connect(self.hass, MANUAL_OVERRIDE_CHANGED, self._override_changed)
+        )
         self._refresh(dt_util.utcnow())
+
+    @callback
+    def _override_changed(self):
+        self._replan(dt_util.utcnow())
 
     @callback
     def _input_changed(self, event):
@@ -141,7 +156,7 @@ class FabiaDecisionSensor(SensorEntity):
         self._departure_timer = None
         self._replan(dt_util.utcnow())
 
-    def _plan_full_by(self, observations, now):
+    def _plan_full_by(self, observations, now, manual_override):
         self._cancel_departure_timer()
         sample = self._input_states.get(FULL_BY)
         if not sample or sample[0].state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
@@ -165,6 +180,7 @@ class FabiaDecisionSensor(SensorEntity):
         )
         plan = plan_departure(
             observations, DepartureRequest(100, deadline), self._departure_timing, now, slots,
+            manual_override=manual_override,
         )
         wake = [deadline]
         if plan.latest_safe_start is not None and not plan.deadline_infeasible:
@@ -191,6 +207,12 @@ class FabiaDecisionSensor(SensorEntity):
             ],
         }
 
+    @callback
+    def _clear_pause_warning(self):
+        if self._warned_deadline is not None:
+            persistent_notification.async_dismiss(self.hass, PAUSE_WARNING)
+            self._warned_deadline = None
+
     def _refresh(self, now):
         solar_enabled = self._policy.solar is not None
         try:
@@ -209,10 +231,12 @@ class FabiaDecisionSensor(SensorEntity):
             location.get(self._read_state(self._location)),
             binary.get(self._read_state(self._plug)),
             self._read_power(self._grid_power, now) if solar_enabled else None,
-            self._read_power(self._charger_power, now) if solar_enabled else None,
+            self._read_power(self._charger_power, now),
         )
+        manual_override = self._entry.runtime_data
         departure, departure_attributes = (
-            self._plan_full_by(observations, now) if self._departure_timing else (None, {})
+            self._plan_full_by(observations, now, manual_override)
+            if self._departure_timing else (None, {})
         )
         plan = plan_reserve(
             observations,
@@ -220,14 +244,32 @@ class FabiaDecisionSensor(SensorEntity):
             now=now.timestamp(),
             previous=self._previous,
             solar_target_percent=departure.target_percent if departure else 80,
+            manual_override=manual_override,
         )
         self._previous = plan
         selected = departure or plan
-        if departure and departure.action == "wait" and plan.action in ("charge_solar", "continue_solar"):
+        if (
+            manual_override == ManualOverride.AUTOMATIC and departure and departure.action == "wait"
+            and plan.action in ("charge_solar", "continue_solar")
+        ):
             selected = replace(departure, action=plan.action, reason=plan.reason)
+        if manual_override == ManualOverride.PAUSE and departure and departure.deadline_infeasible:
+            deadline = departure_attributes["departure_deadline"]
+            if deadline != self._warned_deadline:
+                persistent_notification.async_create(
+                    self.hass,
+                    "Pause is still active and the Required Full Departure is now estimated to be "
+                    "infeasible. Choose Automatic to return charging decisions to the planner.",
+                    title="Fabia: Required Full Departure at risk",
+                    notification_id=PAUSE_WARNING,
+                )
+                self._warned_deadline = deadline
+        else:
+            self._clear_pause_warning()
         self._attr_native_value = f"would_{selected.action}"
         self._attr_extra_state_attributes = {
             "mode": "shadow",
+            "manual_override": manual_override.value,
             "hypothetical": selected.hypothetical,
             "reason": selected.reason,
             "target_percent": selected.target_percent,

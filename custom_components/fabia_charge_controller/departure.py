@@ -6,7 +6,7 @@ from math import isfinite
 from typing import Iterable
 
 from .grid_prices import GridPriceSlot
-from .planner import Observations, Plan, ReservePolicy, plan_reserve
+from .planner import ManualOverride, Observations, Plan, ReservePolicy, plan_reserve
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,8 @@ def plan_departure(
     timing: DepartureTiming,
     now: datetime,
     slots: Iterable[GridPriceSlot],
+    *,
+    manual_override: ManualOverride = ManualOverride.AUTOMATIC,
 ) -> DeparturePlan | None:
     """Plan with known non-overlapping grid slots and no assumed solar progress."""
     now = now.astimezone(UTC)
@@ -63,9 +65,15 @@ def plan_departure(
     cutoff = deadline - timing.finish_allowance
     battery = observations.battery_percent
     reserve = plan_reserve(observations, ReservePolicy())
+    paused = manual_override == ManualOverride.PAUSE
+    charge_now = manual_override == ManualOverride.CHARGE_NOW
+    pause_action = "pause" if observations.charging_at_home else "wait"
+    pause_reason = "Manual Override: Pause."
     if battery is None or not 0 <= battery <= 100:
         return DeparturePlan(
-            "wait", reserve.reason, request.target_percent,
+            pause_action if paused else "wait",
+            f"{pause_reason} {reserve.reason}" if paused else reserve.reason,
+            request.target_percent,
             windows=(), energy_needed_kwh=None, latest_safe_start=None,
             predicted_finish=None, estimated_grid_cost_dkk=None,
             price_coverage_complete=False, deadline_infeasible=None,
@@ -77,12 +85,15 @@ def plan_departure(
     latest = cutoff - duration
     infeasible = bool(energy and now > latest)
     blocked = observations.at_home is not True or observations.plugged_in is not True
-    if blocked or not energy:
+    if paused or blocked or not energy:
         reason = reserve.reason if blocked else "Required Full Departure target is met."
+        if paused:
+            reason = pause_reason if energy else f"{pause_reason} {reason}"
         if infeasible:
             reason = f"Required Full Departure is infeasible. {reason}"
+        action = pause_action if paused or (charge_now and not energy) else "wait"
         return DeparturePlan(
-            "wait", reason, request.target_percent,
+            action, reason, request.target_percent,
             windows=(), energy_needed_kwh=energy, latest_safe_start=latest if energy else None,
             predicted_finish=None if energy else now, estimated_grid_cost_dkk=None if energy else 0,
             price_coverage_complete=not energy, deadline_infeasible=infeasible,
@@ -102,10 +113,11 @@ def plan_departure(
         hours=max(0, reserve.target_percent - battery)
         * timing.wall_kwh_per_percent / timing.conservative_kw,
     ))
-    reserve_end = now + reserve_duration
+    immediate_duration = duration if charge_now else reserve_duration
+    reserve_end = now + immediate_duration
     immediate = _continuous_windows(now, reserve_end, known)
     windows = list(immediate)
-    remaining = duration - reserve_duration
+    remaining = duration - immediate_duration
     for slot in sorted(known, key=lambda slot: slot.price_dkk_per_kwh):
         start = max(reserve_end, slot.start)
         used = min(remaining, slot.end - start)
@@ -118,7 +130,9 @@ def plan_departure(
         start = max(reserve_end, cutoff - remaining)
         windows = immediate + _continuous_windows(start, start + remaining, known)
         reason = "Not enough known prices; plan to charge by the latest safe start."
-    if immediate:
+    if charge_now:
+        reason = "Manual Override: Charge now for Required Full Departure."
+    elif immediate:
         reason = f"Restore the Minimum Charge Reserve now. {reason}"
     if infeasible:
         reason = "Required Full Departure is infeasible; charge as soon as eligible."

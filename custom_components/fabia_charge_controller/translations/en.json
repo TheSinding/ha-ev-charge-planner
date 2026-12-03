@@ -19,7 +19,7 @@
     "step": {
       "user": {
         "title": "Fabia Charge Controller (shadow mode)",
-        "description": "Choose existing entities. The controller only reports hypothetical decisions. For routine Solar Surplus, fill in both power sensors and both calibration values, or leave all four blank for reserve-only shadow mode.",
+        "description": "Choose existing entities. The controller only reports hypothetical decisions. For routine Solar Surplus, fill in both power sensors and both calibration values. Set only Fabia charging power to recognize an ongoing session without solar planning.",
         "data": {
           "battery": "Battery level (percent)",
           "at_home": "At-home binary sensor or device tracker",

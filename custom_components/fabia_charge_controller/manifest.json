@@ -3,6 +3,7 @@
   "name": "Fabia Charge Controller",
   "codeowners": ["@TheSinding"],
   "config_flow": true,
+  "dependencies": ["persistent_notification"],
   "documentation": "https://github.com/TheSinding/charge-controller#readme",
   "integration_type": "service",
   "iot_class": "calculated",
