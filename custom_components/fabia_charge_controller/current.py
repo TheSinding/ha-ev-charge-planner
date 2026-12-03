@@ -112,6 +112,8 @@ def decide_current(
     if max(house) >= RECOVER_BELOW_A:
         baseline = min(baseline, floor(applied))
         if requested > baseline:
+            if baseline < MIN_CURRENT_A:
+                return CurrentDecision("pause", 0, applied, "recovery_headroom")
             return CurrentDecision(plan.action, baseline, applied, "recovery_headroom")
     if requested <= baseline:
         return CurrentDecision(plan.action, requested, applied, constraint)

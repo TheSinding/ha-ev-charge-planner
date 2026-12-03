@@ -71,6 +71,23 @@ def test_recovery_waits_below_26_then_adds_only_one_amp_per_two_minutes():
     assert reopened.binding_constraint == "start_at_minimum"
 
 
+@pytest.mark.parametrize("applied", [5, 0])
+def test_reserve_pauses_if_recovery_would_hold_below_six_amps(applied):
+    previous = decide_current(
+        RESERVE, CurrentObservations((12, 25, 12), (0, None, None), applied), CAPS, now=0
+    )
+    assert previous.requested_current_a == 6
+
+    decision = decide_current(
+        RESERVE, CurrentObservations((13, 26, 12), (1, None, None), applied), CAPS,
+        now=1, previous=previous,
+    )
+
+    assert (decision.action, decision.requested_current_a) == ("pause", 0)
+    assert decision.applied_current_a == applied
+    assert decision.binding_constraint == "recovery_headroom"
+
+
 def test_reserve_pauses_immediately_if_six_amps_would_overload_a_phase():
     decision = decide_current(
         RESERVE, CurrentObservations((30, 11, 12), (7, None, None), 8), CAPS, now=1
