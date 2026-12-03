@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from homeassistant.config_entries import SOURCE_USER
@@ -6,12 +7,16 @@ from homeassistant.core import ServiceRegistry
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.setup import async_setup_component
 import pytest
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-DOMAIN = "fabia_charge_controller"
+from custom_components.fabia_charge_controller import DOMAIN
+
 DECISION = "sensor.fabia_charge_decision"
 BATTERY = "sensor.simulated_fabia_battery"
 LOCATION = "device_tracker.simulated_fabia"
 PLUG = "binary_sensor.simulated_fabia_plug"
+GRID = "sensor.simulated_grid_power"
+CHARGER = "sensor.simulated_fabia_charger_power"
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -92,3 +97,65 @@ async def test_shadow_install_publishes_reserve_plan_without_calling_services(ha
     assert {
         state.entity_id: state.state for state in hass.states.async_all("automation")
     } == automations_before
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_shadow_solar_replans_from_fresh_meter_and_battery_reports(hass, freezer):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    hass.states.async_set(BATTERY, "65")
+    hass.states.async_set(LOCATION, "home")
+    hass.states.async_set(PLUG, "on")
+    hass.states.async_set(GRID, "-1.8", {"unit_of_measurement": "kW"})
+    hass.states.async_set(CHARGER, "0", {"unit_of_measurement": "W"})
+
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
+        form = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            form["flow_id"],
+            {
+                "battery": BATTERY,
+                "at_home": LOCATION,
+                "plugged_in": PLUG,
+                "grid_power": GRID,
+                "charger_power": CHARGER,
+                "minimum_surplus_w": 1400,
+                "wall_kwh_per_percent": 0.4,
+            },
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        assert hass.states.get(DECISION).state == "would_wait"
+
+        # The next report arrives after freshness expires but before another check.
+        for seconds in (61, 120, 165, 181):
+            now = start + timedelta(seconds=seconds)
+            freezer.move_to(now)
+            hass.states.async_set(GRID, "-1.8", {"unit_of_measurement": "kW"})
+            hass.states.async_set(CHARGER, "0", {"unit_of_measurement": "W"})
+            async_fire_time_changed(hass, now)
+            await hass.async_block_till_done()
+            if seconds < 181:
+                assert hass.states.get(DECISION).state == "would_wait"
+
+        decision = hass.states.get(DECISION)
+        assert decision.state == "would_charge_solar"
+        assert decision.attributes["solar_surplus_w"] == 1800
+        assert decision.attributes["remaining_wall_kwh"] == 6
+        assert decision.attributes["hypothetical"] is True
+
+        hass.states.async_set(BATTERY, "70")
+        await hass.async_block_till_done()
+        assert hass.states.get(DECISION).attributes["remaining_wall_kwh"] == 4
+
+        now = start + timedelta(seconds=242)
+        freezer.move_to(now)
+        async_fire_time_changed(hass, now)
+        await hass.async_block_till_done()
+        decision = hass.states.get(DECISION)
+        assert decision.state == "would_wait"
+        assert decision.attributes["solar_surplus_w"] is None
+        assert "unverified" in decision.attributes["reason"]
+        call.assert_not_called()

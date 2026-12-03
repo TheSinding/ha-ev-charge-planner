@@ -1,11 +1,11 @@
 # Fabia Charge Controller
 
-A shadow-only Home Assistant custom integration for Fabia’s 45% Minimum Charge Reserve. It reads existing entities and publishes a hypothetical decision; it has no charger controls and does not change existing automations. Do not wire automations to the recommendation sensor during shadow rollout.
+A shadow-only Home Assistant custom integration for Fabia’s 45% Minimum Charge Reserve and optional Solar Surplus charging toward the 80% Routine Charge Target. It reads existing entities and publishes a hypothetical decision; it has no charger controls and does not change existing automations. Do not wire automations to the recommendation sensor during shadow rollout.
 
 ## Install and configure
 
 1. In HACS, add the GitHub repository containing this integration as a custom repository in the **Integration** category. Download **Fabia Charge Controller**, then restart Home Assistant. For a local checkout, instead copy `custom_components/fabia_charge_controller/` into HA’s `config/custom_components/` and restart. The declared minimum HA version is 2026.2.3.
-2. Go to **Settings → Devices & services → Add integration → Fabia Charge Controller**. Select three existing entities:
+2. Go to **Settings → Devices & services → Add integration → Fabia Charge Controller**. Select these three required entities:
 
    | Input | State expected |
    | --- | --- |
@@ -13,8 +13,18 @@ A shadow-only Home Assistant custom integration for Fabia’s 45% Minimum Charge
    | At home | A binary sensor (`on` at home), or a device tracker (`home` at home, `not_home` away). |
    | Plugged in | A binary sensor (`on` when plugged in, `off` otherwise). |
 
-   If a source uses different states, map it to one of these forms with a read-only Template helper. Missing, unknown, unavailable, or unexpected values never produce a start recommendation. The adapter uses the reported HA state; it does not independently verify its age. Configure the source or template to report unavailable if its telemetry cannot be trusted.
-3. In **Developer tools → States**, find `sensor.fabia_charge_decision`. At 44% with Fabia at home and plugged in, it shows `would_charge_now`; at 45% or with any unverified input it shows `would_wait`. Attributes show `mode: shadow`, `hypothetical: true`, the reason, and the 45% target.
+   If a source uses different states, map it with a read-only Template helper. Configure these three sources or templates to report unavailable when their readings cannot be trusted; the adapter does not independently verify their age.
+3. For Solar Surplus, fill in all four optional fields. Leave them blank to keep reserve-only behavior. For an existing reserve-only entry, remove and re-add the integration to configure solar.
+
+   | Input | Local configuration |
+   | --- | --- |
+   | Signed grid power | Net whole-home grid power **including** Fabia, positive for import and negative for export. Use a read-only Template helper to invert the sign if needed. |
+   | Fabia charging power | Fabia’s measured charging draw, positive while charging and zero when idle; exclude standby and other loads. |
+   | Minimum Solar Surplus for a start | Set a locally measured, conservative minimum charging power in W. This is a start threshold, not a phase or headroom check. |
+   | Calibrated wall energy per battery percentage point | Use charger-side kWh delivered divided by observed percentage points gained in a representative session (e.g. 4 kWh for 10 percentage points gives `0.4`). |
+
+   Both power sensors must report `W` or `kW` and refresh at least every 60 seconds, even if the value is unchanged. The decision checks report age on updates and every 15 seconds. Have sources mark bad underlying readings unavailable rather than repeatedly reporting cached values. Missing, invalid or stale power is not usable surplus.
+4. In **Developer tools → States**, find `sensor.fabia_charge_decision`. Below 45% with a verified home connection, it shows `would_charge_now` regardless of solar. Between 45% and 80% with solar configured, `would_charge_solar` requires two minutes of usable surplus; a dip resets qualification. An observed charge may show `would_continue_solar` if it is not importing, or `would_pause` if continuing at the observed draw would import. At 80%, it no longer recommends charging. The sensor always shows `mode: shadow`, `hypothetical: true`, a reason and the target. For eligible observations with solar configured it also shows `solar_surplus_w` (Fabia draw minus signed grid power, floored at zero) and `remaining_wall_kwh` (from the latest battery percentage to the current target). Unavailable estimates are not shown as zero. Neither tariff scheduling nor per-phase current recommendations are implemented, and no export savings are estimated.
 
 ## Local verification
 
@@ -24,4 +34,4 @@ With [uv](https://docs.astral.sh/uv/) installed, run from the repository root:
 uvx --python 3.13 --with pytest-homeassistant-custom-component==0.13.316 python -m pytest -q
 ```
 
-The first run may download test dependencies from PyPI. Add `--offline` after `uvx` once cached. The suite runs the pure reserve planner and loads the integration into an in-process HA Core 2026.2.3 with synthetic telemetry and local test automations. IP sockets are disabled during tests; no HA server, credentials, or hardware are needed. The smoke test checks the setup flow, state updates, unload, zero service calls, and unchanged on/off states for the test automations. It does not verify a HACS download, a browser session, or Fabia’s real telemetry or automations.
+The first run may download test dependencies from PyPI. Add `--offline` after `uvx` once cached. The suite runs the pure planner and loads the integration into an in-process HA Core 2026.2.3 with synthetic telemetry and local test automations. IP sockets are disabled during tests; no HA server, credentials, or hardware are needed. The smoke tests check the setup flow, state updates, solar qualification and expiry, observed battery progress, unload, zero service calls, and unchanged on/off states for the test automations. They do not verify a HACS download, a browser session, or Fabia’s real telemetry, calibration or automations.
