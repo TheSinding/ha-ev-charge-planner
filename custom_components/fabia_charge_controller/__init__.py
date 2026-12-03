@@ -11,6 +11,9 @@ if TYPE_CHECKING:
 DOMAIN = "fabia_charge_controller"
 PLATFORMS = ["select", "sensor"]
 MANUAL_OVERRIDE_CHANGED = f"{DOMAIN}_manual_override_changed"
+HOUSE_CURRENT_KEYS = ("house_current_l1", "house_current_l2", "house_current_l3")
+CURRENT_ENTITY_KEYS = (*HOUSE_CURRENT_KEYS, "charger_current")
+CURRENT_CAP_KEYS = ("equipment_cap_a", "vehicle_cap_a", "max_phase_voltage_v")
 
 
 async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool:
