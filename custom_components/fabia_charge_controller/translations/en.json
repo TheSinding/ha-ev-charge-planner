@@ -1,4 +1,22 @@
 {
+  "options": {
+    "step": {
+      "init": {
+        "title": "Routine grid top-up (shadow mode)",
+        "data": {
+          "price_ceiling_dkk_per_kwh": "Routine grid price ceiling (DKK/kWh, including VAT)",
+          "wall_kwh_per_percent": "Estimated wall energy per battery percentage point (kWh/%)"
+        },
+        "data_description": {
+          "price_ceiling_dkk_per_kwh": "Leave blank to disable routine grid recommendations. Negative values are allowed.",
+          "wall_kwh_per_percent": "Use a measured or validated value. Routine grid windows are not estimated without it."
+        }
+      }
+    },
+    "error": {
+      "invalid_number": "Enter a finite number. Wall energy must be positive."
+    }
+  },
   "config": {
     "step": {
       "user": {
