@@ -26,7 +26,7 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, MANUAL_OVERRIDE_CHANGED
-from .current import CurrentCaps, CurrentObservations, decide_current
+from .current import MIN_CURRENT_A, CurrentCaps, CurrentObservations, decide_current
 from .departure import DepartureRequest, DepartureTiming, plan_departure
 from .grid_price_sensor import FabiaGridPriceSensor
 from .grid_prices import GridPriceSlot
@@ -357,16 +357,20 @@ class FabiaDecisionSensor(SensorEntity):
         if self._current_caps is not None:
             measured = self._read_current(now)
             previous = self._previous_current
+            applied = measured.applied_current_a
             if (
-                self._writer is not None and previous is not None
-                and measured.applied_current_a is not None
-                and 0 <= measured.applied_current_a < previous.requested_current_a
+                self._writer is not None and self._writer.pending == ("set_current", applied)
+                and previous is not None and previous.requested_current_a >= MIN_CURRENT_A
+                and applied is not None and previous.applied_current_a is not None
+                and MIN_CURRENT_A <= previous.applied_current_a < applied
             ):
-                # Never compound a requested increase that has not been applied.
-                previous = replace(previous, requested_current_a=int(measured.applied_current_a))
+                # Confirmed recovery becomes the baseline; wait for another full interval.
+                previous = replace(
+                    previous, requested_current_a=int(applied), recovery_since=now.timestamp(),
+                )
             current = decide_current(
-                selected, measured, self._current_caps,
-                now=now.timestamp(), previous=previous,
+                selected, measured, self._current_caps, now=now.timestamp(), previous=previous,
+                require_recovery_readback=self._writer is not None,
             )
             self._previous_current = current
             action = current.action

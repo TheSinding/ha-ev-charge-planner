@@ -60,6 +60,104 @@ async def install_writer_smoke(hass, *, active=True, charging=False, fail_stop=F
     return calls
 
 
+def report_recovery_sample(hass, applied, *, l2=None):
+    for entity, state, attrs in (
+        (BATTERY, "44", {}), (LOCATION, "home", {}), (PLUG, "on", {}),
+        (VEHICLE_TARGET, "45", {}), (SESSION, "on", {}),
+        (CURRENT, str(applied), {**AMPS, "phase_draw_a": [None, applied, None]}),
+        *((entity, str(amps), AMPS) for entity, amps in zip(
+            HOUSE_PHASES, (12, 18 + applied if l2 is None else l2, 12), strict=True,
+        )),
+    ):
+        hass.states.async_set(entity, state, attrs)
+
+
+async def start_recovery_smoke(hass, freezer):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    calls = await install_writer_smoke(hass)
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    hass.states.async_set(SESSION, "on")
+    await hass.async_block_till_done()
+    assert calls == [("set_target", {"target_percent": 45}), ("set_current", {"current_a": 6}),
+                     ("start", {})]
+    calls.clear()
+    for elapsed in (0, 40, 80, 110):
+        freezer.move_to(start + timedelta(seconds=elapsed))
+        report_recovery_sample(hass, 6)
+        await hass.async_block_till_done()
+    assert calls == []
+    return start, calls
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("replan_on_report", [False, True], ids=["timer", "telemetry-burst"])
+async def test_writer_holds_confirmed_recovery_and_delays_next_step(hass, freezer, replan_on_report):
+    start, calls = await start_recovery_smoke(hass, freezer)
+    now = start + timedelta(seconds=120)
+    freezer.move_to(now)
+    if replan_on_report:
+        report_recovery_sample(hass, 6)
+    else:
+        async_fire_time_changed(hass, now)
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 7})], hass.states.get(DECISION)
+
+    for elapsed in (125, 165, 205, 244):
+        freezer.move_to(start + timedelta(seconds=elapsed))
+        report_recovery_sample(hass, 7)
+        await hass.async_block_till_done()
+        assert calls == [("set_current", {"current_a": 7})], hass.states.get(DECISION)
+        assert hass.states.get(DECISION).attributes["requested_current_a"] == 7
+        assert hass.states.get(DECISION).attributes["last_applied_limit_a"] == 7
+
+    freezer.move_to(start + timedelta(seconds=245))
+    report_recovery_sample(hass, 7)
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 7}), ("set_current", {"current_a": 8})]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_does_not_repeat_or_compound_unconfirmed_recovery(hass, freezer):
+    start, calls = await start_recovery_smoke(hass, freezer)
+    for elapsed in (120, 160, 200, 240, 280):
+        freezer.move_to(start + timedelta(seconds=elapsed))
+        report_recovery_sample(hass, 6)
+        await hass.async_block_till_done()
+        assert calls == [("set_current", {"current_a": 7})]
+
+    freezer.move_to(start + timedelta(seconds=285))
+    report_recovery_sample(hass, 7, l2=26)
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 7})]
+    attrs = hass.states.get(DECISION).attributes
+    assert attrs["requested_current_a"] == 7
+    assert attrs["current_binding_constraint"] == "recovery_headroom"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(("applied", "safety_command"), [
+    (7, ("set_current", {"current_a": 6})),
+    (6, ("stop", {})),
+], ids=["confirmed-reduce", "unconfirmed-stop"])
+async def test_writer_protects_overloaded_phase_during_recovery(hass, freezer, applied, safety_command):
+    start, calls = await start_recovery_smoke(hass, freezer)
+    freezer.move_to(start + timedelta(seconds=120))
+    report_recovery_sample(hass, 6)
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 7})]
+
+    freezer.move_to(start + timedelta(seconds=125))
+    report_recovery_sample(hass, applied, l2=29)
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 7}), safety_command]
+    attrs = hass.states.get(DECISION).attributes
+    assert attrs["current_binding_constraint"] == "house_phase_l2"
+
+
 @pytest.mark.usefixtures("enable_custom_integrations")
 async def test_writer_starts_only_after_target_and_initial_limit_are_confirmed(hass):
     calls = await install_writer_smoke(hass)
