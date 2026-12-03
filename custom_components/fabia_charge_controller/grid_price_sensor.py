@@ -41,7 +41,7 @@ class FabiaGridPriceSensor(SensorEntity):
                 {
                     "config_entry": entries[0].entry_id,
                     "date": day.isoformat(),
-                    "areas": ["DK1"],
+                    "areas": "DK1",
                     "currency": "DKK",
                 },
                 blocking=True,

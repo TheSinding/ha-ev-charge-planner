@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 import pytest
+from homeassistant.components.nordpool.services import SERVICE_GET_PRICES_SCHEMA
 from homeassistant.core import ServiceRegistry, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -55,13 +56,17 @@ async def install(hass, published):
         assert call.data["config_entry"] == nord_pool.entry_id
         assert call.data["areas"] == ["DK1"]
         assert call.data["currency"] == "DKK"
-        rows = published.get(call.data["date"], [])
+        rows = published.get(call.data["date"].isoformat(), [])
         if isinstance(rows, Exception):
             raise rows
         return {"DK1": rows}
 
     hass.services.async_register(
-        "nordpool", ACTION, get_prices, supports_response=SupportsResponse.ONLY
+        "nordpool",
+        ACTION,
+        get_prices,
+        schema=SERVICE_GET_PRICES_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
     )
     actual_call = ServiceRegistry.async_call
 

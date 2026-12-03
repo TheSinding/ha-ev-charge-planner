@@ -35,7 +35,7 @@ Do not include fixed subscriptions or separately assessed invoice tax. The contr
 With [uv](https://docs.astral.sh/uv/) installed, run from the repository root:
 
 ```sh
-uvx --python 3.13 --with pytest-homeassistant-custom-component==0.13.316 python -m pytest -q
+uvx --python 3.13 --with pytest-homeassistant-custom-component==0.13.316 --with pynordpool==0.3.2 python -m pytest -q
 ```
 
-The first run may download test dependencies from PyPI. Add `--offline` after `uvx` once cached. The suite runs the pure reserve planner and loads the integration into an in-process HA Core 2026.2.3 with synthetic telemetry, simulated Nord Pool responses, and local test automations. IP sockets are disabled during tests; no HA server, credentials, or hardware are needed. The reserve smoke test checks the setup flow, state updates, unload, zero service calls without Nord Pool, and unchanged on/off states for the test automations. The price tests allow only the simulated read-only price action. These tests do not verify a HACS download, the live tariff and rate feeds, or Fabia’s real telemetry or automations.
+The first run may download test dependencies from PyPI. Add `--offline` after `uvx` once cached. The suite runs the pure reserve planner and loads the integration into an in-process HA Core 2026.2.3 with synthetic telemetry, simulated Nord Pool responses, and local test automations. IP sockets are disabled during tests; no HA server, credentials, or hardware are needed. The reserve smoke test checks the setup flow, state updates, unload, zero service calls without Nord Pool, and unchanged on/off states for the test automations. The price tests allow only the read-only Nord Pool price action, using its real HA action schema with simulated responses. These tests do not verify a HACS download, the live tariff and rate feeds, or Fabia’s real telemetry or automations.
