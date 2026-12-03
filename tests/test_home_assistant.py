@@ -18,6 +18,8 @@ PLUG = "binary_sensor.simulated_fabia_plug"
 GRID = "sensor.simulated_grid_power"
 CHARGER = "sensor.simulated_fabia_charger_power"
 MANUAL_OVERRIDE = "select.fabia_manual_override"
+HOUSE_PHASES = [f"sensor.simulated_house_l{phase}" for phase in (1, 2, 3)]
+CURRENT = "sensor.simulated_fabia_current"
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -397,3 +399,61 @@ async def test_shadow_full_by_uses_measured_solar_above_the_routine_target(hass,
     await hass.async_block_till_done()
     assert hass.states.get(DECISION).attributes["energy_needed_kwh"] == 2.5
     assert hass.states.get(DECISION).attributes["latest_safe_start"] == "2026-12-03T10:00:00+00:00"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(hass, freezer):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    hass.states.async_set(BATTERY, "44")
+    hass.states.async_set(LOCATION, "home")
+    hass.states.async_set(PLUG, "on")
+    amps = {"unit_of_measurement": "A"}
+    for sensor, current in zip(HOUSE_PHASES, (12, 31, 25), strict=True):
+        hass.states.async_set(sensor, str(current), amps)
+    hass.states.async_set(CURRENT, "16", {**amps, "phase_draw_a": [None, 12, 12]})
+
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
+        form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+        result = await hass.config_entries.flow.async_configure(
+            form["flow_id"],
+            {
+                "battery": BATTERY,
+                "at_home": LOCATION,
+                "plugged_in": PLUG,
+                "house_current_l1": HOUSE_PHASES[0],
+                "house_current_l2": HOUSE_PHASES[1],
+                "house_current_l3": HOUSE_PHASES[2],
+                "charger_current": CURRENT,
+                "equipment_cap_a": 24,
+                "vehicle_cap_a": 20,
+                "max_phase_voltage_v": 253,
+            },
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+
+        decision = hass.states.get(DECISION)
+        assert decision.state == "would_charge_now"
+        assert decision.attributes["hypothetical"] is True
+        assert decision.attributes["requested_current_a"] == 9
+        assert decision.attributes["applied_current_a"] == 16
+        assert decision.attributes["current_binding_constraint"] == "house_phase_l2"
+
+        hass.states.async_set(HOUSE_PHASES[1], "35", amps)
+        await hass.async_block_till_done()
+        decision = hass.states.get(DECISION)
+        assert decision.state == "would_pause"
+        assert decision.attributes["requested_current_a"] == 0
+        assert decision.attributes["applied_current_a"] == 16
+        assert decision.attributes["current_binding_constraint"] == "house_phase_l2"
+
+        now = start + timedelta(seconds=61)
+        freezer.move_to(now)
+        async_fire_time_changed(hass, now)
+        await hass.async_block_till_done()
+        decision = hass.states.get(DECISION)
+        assert decision.state == "would_pause"
+        assert decision.attributes["applied_current_a"] is None
+        assert decision.attributes["current_binding_constraint"] == "unverified_current"
+        call.assert_not_called()

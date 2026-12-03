@@ -24,7 +24,8 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import MANUAL_OVERRIDE_CHANGED
+from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, MANUAL_OVERRIDE_CHANGED
+from .current import CurrentCaps, CurrentObservations, decide_current
 from .departure import DepartureRequest, DepartureTiming, plan_departure
 from .grid_price_sensor import FabiaGridPriceSensor
 from .grid_prices import GridPriceSlot
@@ -33,7 +34,7 @@ from .planner import ManualOverride, Observations, ReservePolicy, SolarPolicy, p
 FULL_BY = "input_datetime.fabia_full_by"
 GRID_PRICES = "sensor.fabia_grid_prices"
 PAUSE_WARNING = "fabia_pause_deadline_infeasible"
-POWER_MAX_AGE = timedelta(seconds=60)
+METER_MAX_AGE = timedelta(seconds=60)
 SCAN_INTERVAL = timedelta(minutes=15)
 
 
@@ -64,7 +65,17 @@ class FabiaDecisionSensor(SensorEntity):
             else None
         )
         self._policy = ReservePolicy(solar=solar)
+        self._power_inputs = tuple(key for key in (self._grid_power, self._charger_power) if key)
+        self._current_inputs = (
+            tuple(entity_ids[key] for key in CURRENT_ENTITY_KEYS)
+            if "charger_current" in entity_ids else ()
+        )
+        self._current_caps = (
+            CurrentCaps(*(entity_ids[key] for key in CURRENT_CAP_KEYS))
+            if self._current_inputs else None
+        )
         self._previous = None
+        self._previous_current = None
         self._departure_timer = None
         self._warned_deadline = None
         self._departure_timing = (
@@ -82,11 +93,11 @@ class FabiaDecisionSensor(SensorEntity):
             inputs.extend((FULL_BY, GRID_PRICES))
             self.async_on_remove(self._cancel_departure_timer)
             self.async_on_remove(self._clear_pause_warning)
-        power_inputs = [key for key in (self._grid_power, self._charger_power) if key]
-        if power_inputs:
-            inputs.extend(power_inputs)
+        meter_inputs = [*self._power_inputs, *self._current_inputs]
+        if meter_inputs:
+            inputs.extend(meter_inputs)
             self.async_on_remove(
-                async_track_state_report_event(self.hass, power_inputs, self._input_changed)
+                async_track_state_report_event(self.hass, meter_inputs, self._input_changed)
             )
             self.async_on_remove(
                 async_track_time_interval(self.hass, self._replan, timedelta(seconds=15))
@@ -108,10 +119,12 @@ class FabiaDecisionSensor(SensorEntity):
     def _input_changed(self, event):
         entity_id = event.data["entity_id"]
         now = event.time_fired
-        if entity_id in (self._grid_power, self._charger_power):
-            previous = self._input_states.get(entity_id)
-            if previous is None or now - previous[1] > POWER_MAX_AGE:
+        previous = self._input_states.get(entity_id)
+        if previous is None or now - previous[1] > METER_MAX_AGE:
+            if entity_id in self._power_inputs:
                 self._previous = None
+            if entity_id in self._current_inputs and self._previous_current is not None:
+                self._previous_current = replace(self._previous_current, recovery_since=None)
 
         # HA schedules these callbacks and can advance the state machine before
         # they run. Keep each event's state and report time in delivery order.
@@ -130,12 +143,14 @@ class FabiaDecisionSensor(SensorEntity):
         sample = self._input_states.get(entity_id)
         return sample[0].state if sample else None
 
-    def _read_power(self, entity_id, now):
+    def _fresh_state(self, entity_id, now):
         sample = self._input_states.get(entity_id)
-        if sample is None:
-            return None
-        state, reported_at = sample
-        if not timedelta(0) <= now - reported_at <= POWER_MAX_AGE:
+        if sample and timedelta(0) <= now - sample[1] <= METER_MAX_AGE:
+            return sample[0]
+        return None
+
+    def _read_power(self, entity_id, now):
+        if (state := self._fresh_state(entity_id, now)) is None:
             return None
         scale = {"W": 1, "kW": 1000}.get(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT))
         if scale is None:
@@ -144,6 +159,27 @@ class FabiaDecisionSensor(SensorEntity):
             return float(state.state) * scale
         except ValueError:
             return None
+
+    @staticmethod
+    def _amps(state):
+        if state and state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) == "A":
+            try:
+                return float(state.state)
+            except ValueError:
+                pass
+        return None
+
+    def _read_current(self, now):
+        l1, l2, l3, charger = (self._fresh_state(key, now) for key in self._current_inputs)
+        draw = charger.attributes.get("phase_draw_a") if charger else None
+        if not (
+            isinstance(draw, (list, tuple)) and len(draw) == 3
+            and all(value is None or type(value) in (int, float) for value in draw)
+        ):
+            draw = None
+        return CurrentObservations(
+            (self._amps(l1), self._amps(l2), self._amps(l3)), draw, self._amps(charger)
+        )
 
     @callback
     def _cancel_departure_timer(self):
@@ -252,7 +288,10 @@ class FabiaDecisionSensor(SensorEntity):
             manual_override == ManualOverride.AUTOMATIC and departure and departure.action == "wait"
             and plan.action in ("charge_solar", "continue_solar")
         ):
-            selected = replace(departure, action=plan.action, reason=plan.reason)
+            selected = replace(
+                departure, action=plan.action, reason=plan.reason,
+                solar_surplus_w=plan.solar_surplus_w,
+            )
         if manual_override == ManualOverride.PAUSE and departure and departure.deadline_infeasible:
             deadline = departure_attributes["departure_deadline"]
             if deadline != self._warned_deadline:
@@ -266,7 +305,18 @@ class FabiaDecisionSensor(SensorEntity):
                 self._warned_deadline = deadline
         else:
             self._clear_pause_warning()
-        self._attr_native_value = f"would_{selected.action}"
+        action = selected.action
+        if self._current_caps is not None:
+            current = decide_current(
+                selected, self._read_current(now), self._current_caps,
+                now=now.timestamp(), previous=self._previous_current,
+            )
+            self._previous_current = current
+            action = current.action
+            if selected.action == "charge_solar" and action == "pause":
+                self._previous = None  # Requalify Solar Surplus before another start.
+
+        self._attr_native_value = f"would_{action}"
         self._attr_extra_state_attributes = {
             "mode": "shadow",
             "manual_override": manual_override.value,
@@ -279,4 +329,10 @@ class FabiaDecisionSensor(SensorEntity):
             self._attr_extra_state_attributes.update(
                 solar_surplus_w=plan.solar_surplus_w,
                 remaining_wall_kwh=(departure.energy_needed_kwh if departure else plan.remaining_wall_kwh),
+            )
+        if self._previous_current is not None:
+            self._attr_extra_state_attributes.update(
+                requested_current_a=self._previous_current.requested_current_a,
+                applied_current_a=self._previous_current.applied_current_a,
+                current_binding_constraint=self._previous_current.binding_constraint,
             )
