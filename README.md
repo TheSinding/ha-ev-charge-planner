@@ -1,6 +1,6 @@
 # Fabia Charge Controller
 
-A shadow-only Home Assistant custom integration for Fabia’s 45% Minimum Charge Reserve and optional Solar Surplus charging toward the 80% Routine Charge Target. It reads existing entities and publishes a hypothetical decision; it has no charger controls and does not change existing automations. Do not wire automations to the recommendation sensor during shadow rollout.
+A shadow-only Home Assistant custom integration for Fabia’s 45% Minimum Charge Reserve, optional Solar Surplus charging toward the 80% Routine Charge Target, and one-off Required Full Departures. It reads existing entities and publishes a hypothetical decision; it has no charger controls and does not change existing automations. Do not wire automations to the recommendation sensor during shadow rollout.
 
 ## Install and configure
 
@@ -24,7 +24,7 @@ A shadow-only Home Assistant custom integration for Fabia’s 45% Minimum Charge
    | Calibrated wall energy per battery percentage point | Use charger-side kWh delivered divided by observed percentage points gained in a representative session (e.g. 4 kWh for 10 percentage points gives `0.4`). |
 
    Both power sensors must report `W` or `kW` and refresh at least every 60 seconds, even if the value is unchanged. The decision checks report age on updates and every 15 seconds. Have sources mark bad underlying readings unavailable rather than repeatedly reporting cached values. Missing, invalid or stale power is not usable surplus.
-4. In **Developer tools → States**, find `sensor.fabia_charge_decision`. Below 45% with a verified home connection, it shows `would_charge_now` regardless of solar. Between 45% and 80% with solar configured, `would_charge_solar` requires two minutes of usable surplus; a dip resets qualification. An observed charge may show `would_continue_solar` if it is not importing, or `would_pause` if continuing at the observed draw would import. At 80%, it no longer recommends charging. The sensor always shows `mode: shadow`, `hypothetical: true`, a reason and the target. For eligible observations with solar configured it also shows `solar_surplus_w` (Fabia draw minus signed grid power, floored at zero) and `remaining_wall_kwh` (from the latest battery percentage to the current target). Unavailable estimates are not shown as zero. Neither tariff scheduling nor per-phase current recommendations are implemented, and no export savings are estimated.
+4. In **Developer tools → States**, find `sensor.fabia_charge_decision`. Below 45% with a verified home connection, it shows `would_charge_now` regardless of solar. Between 45% and 80% with solar configured, `would_charge_solar` requires two minutes of usable surplus; a dip resets qualification. An observed charge may show `would_continue_solar` if it is not importing, or `would_pause` if continuing at the observed draw would import. At 80%, it no longer recommends charging. The sensor always shows `mode: shadow`, `hypothetical: true`, a reason and the target. For eligible observations with solar configured it also shows `solar_surplus_w` (Fabia draw minus signed grid power, floored at zero) and `remaining_wall_kwh` (from the latest battery percentage to the current target). Unavailable estimates are not shown as zero. Routine tariff scheduling and per-phase current recommendations are not implemented here, and no export savings are estimated.
 
 ## Upcoming grid prices
 
@@ -39,6 +39,14 @@ The sensor refreshes on setup and every 15 minutes. It requires one configured N
 | `ewii_variable` | Sum of the applicable EWII variable per-kWh charges in DKK/kWh excluding VAT. |
 
 Do not include fixed subscriptions or separately assessed invoice tax. The controller adds 25% VAT once to the spot price (converted from DKK/MWh) and the pre-VAT variable charges. No Energinet or EWII rate values are bundled; missing, expired, or ambiguous inputs remain unknown. The price sensor does not change the reserve recommendation or control charging.
+
+## Full by (one-off Required Full Departure)
+
+1. Open the integration’s **Configure** dialog and enter measured wall energy per battery percentage point, a conservative achievable charge rate (not the hardware maximum), and a finish allowance. These estimates have no defaults and do not enable actuation.
+2. In **Settings → Devices & services → Helpers**, create a **Date and/or time** helper named **Fabia Full By** with both date and time and with the entity ID `input_datetime.fabia_full_by`. Set it to the desired departure in HA’s local timezone. The planner uses HA’s resolved timestamp; avoid ambiguous or nonexistent local times during clock changes in the picker. Set the helper to a past time to cancel. A request expires automatically at its deadline; the stored helper value is not cleared or rewritten.
+3. Keep the published price entity ID `sensor.fabia_grid_prices`. The decision sensor shows `departure_deadline`, `latest_safe_start`, `next_start`, `predicted_finish`, `energy_needed_kwh`, `departure_windows`, `deadline_infeasible`, and `estimated_grid_cost_dkk`. `price_coverage_complete` covers the time available for charging before the finish allowance (or through the estimated end of charging if the deadline is infeasible). A window with unknown price is not free; a plan with any unknown window has no total cost estimate.
+
+Below 45%, the reserve still takes priority. For the remaining energy, Full by chooses the cheapest adequate known grid windows without applying a routine ceiling. If known slots cannot cover the required charging time, it schedules a continuous fallback by the latest safe start. An infeasible departure recommends charging as soon as the car is verifiably home and plugged in and its battery level is known. When configured, measured Solar Surplus may provide charging while the grid plan would wait; only observed battery progress reduces estimated grid need. Forecast solar does not enter the calculation. All recommendations and finish times are hypothetical; they do not prove that the electrical headroom or charge rate is available.
 
 ## Local verification
 

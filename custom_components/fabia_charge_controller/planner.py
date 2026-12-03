@@ -44,6 +44,7 @@ def plan_reserve(
     *,
     now: float = 0,
     previous: Plan | None = None,
+    solar_target_percent: int = 80,
 ) -> Plan:
     """Restore the reserve first, then consider solar with consecutive observations.
 
@@ -82,7 +83,7 @@ def plan_reserve(
             else None
         )
         if battery >= target:
-            plan = _plan_solar(battery, charger, grid, surplus, solar, now, previous)
+            plan = _plan_solar(battery, charger, grid, surplus, solar, now, previous, solar_target_percent)
         return replace(
             plan,
             solar_surplus_w=surplus,
@@ -93,8 +94,7 @@ def plan_reserve(
     return Plan("wait", reason, target)
 
 
-def _plan_solar(battery, charger, grid, surplus, policy, now, previous):
-    target = 80
+def _plan_solar(battery, charger, grid, surplus, policy, now, previous, target):
     pause_if_charging = "pause" if charger is not None and charger > 0 else "wait"
     if battery >= target:
         return Plan(pause_if_charging, "Routine Charge Target is met.", target)

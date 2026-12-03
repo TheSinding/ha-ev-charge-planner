@@ -1,4 +1,20 @@
 {
+  "options": {
+    "step": {
+      "init": {
+        "title": "Full by timing (shadow estimates)",
+        "description": "Use measured wall energy per battery percentage point, a conservative achievable charge rate, and an allowance for finishing. This does not enable charging commands.",
+        "data": {
+          "departure_wall_kwh_per_percent": "Departure wall energy per battery percentage point",
+          "departure_conservative_kw": "Conservative charging rate",
+          "departure_finish_allowance_minutes": "Finish allowance"
+        }
+      }
+    },
+    "error": {
+      "invalid_departure_timing": "Enter finite values within the displayed bounds."
+    }
+  },
   "config": {
     "step": {
       "user": {
