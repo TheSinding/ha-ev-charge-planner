@@ -5,9 +5,10 @@ from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import ServiceRegistry
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 import pytest
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.fabia_charge_controller import DOMAIN
 
@@ -20,6 +21,177 @@ CHARGER = "sensor.simulated_fabia_charger_power"
 MANUAL_OVERRIDE = "select.fabia_manual_override"
 HOUSE_PHASES = [f"sensor.simulated_house_l{phase}" for phase in (1, 2, 3)]
 CURRENT = "sensor.simulated_fabia_current"
+VEHICLE_TARGET = "sensor.simulated_fabia_target"
+SESSION = "binary_sensor.simulated_fabia_session"
+WRITER = {
+    "target_sensor": VEHICLE_TARGET, "session_sensor": SESSION,
+    **{action: f"simulated_fabia_{action}" for action in ("set_target", "set_current", "start", "stop")},
+}
+AMPS = {"unit_of_measurement": "A"}
+
+
+async def install_writer_smoke(hass, *, active=True, charging=False, fail_stop=False):
+    calls = []
+    for action in ("set_target", "set_current", "start", "stop"):
+        async def service(call, action=action):
+            calls.append((action, dict(call.data)))
+            if action == "stop" and fail_stop:
+                raise HomeAssistantError("simulated stop failure")
+
+        hass.services.async_register("script", WRITER[action], service)
+    for entity, state, attrs in (
+        (BATTERY, "44", {}), (LOCATION, "home", {}), (PLUG, "on", {}),
+        (VEHICLE_TARGET, "80", {}), (SESSION, "on" if charging else "off", {}),
+        (CURRENT, "16", {**AMPS, "phase_draw_a": [None, 12 if charging else 0, None]}),
+        *((sensor, str(amps), AMPS) for sensor, amps in zip(
+            HOUSE_PHASES, (12, 31 if charging else 10, 12), strict=True
+        )),
+    ):
+        hass.states.async_set(entity, state, attrs)
+    entry = MockConfigEntry(domain=DOMAIN, data={
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
+        **{f"house_current_l{i}": sensor for i, sensor in enumerate(HOUSE_PHASES, 1)},
+        "charger_current": CURRENT, "equipment_cap_a": 24, "vehicle_cap_a": 20,
+        "max_phase_voltage_v": 253,
+    }, options={"writer": WRITER} if active else {})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return calls
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_starts_only_after_target_and_initial_limit_are_confirmed(hass):
+    calls = await install_writer_smoke(hass)
+    assert calls == [("set_target", {"target_percent": 45})], hass.states.get(DECISION)
+
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    assert calls[-1] == ("set_current", {"current_a": 6})
+    assert len(calls) == 2
+
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert calls == [("set_target", {"target_percent": 45}),
+                     ("set_current", {"current_a": 6}), ("start", {})]
+    hass.states.async_set(SESSION, "off")
+    await hass.async_block_till_done()
+    assert len(calls) == 3  # An idle report is not a reason to repeat an unconfirmed start.
+    hass.states.async_set(SESSION, "on")
+    await hass.async_block_till_done()
+    decision = hass.states.get(DECISION)
+    assert decision.attributes["mode"] == "active"
+    assert decision.attributes["hypothetical"] is False
+    assert decision.attributes["last_applied_limit_a"] == 6
+    assert decision.attributes["last_confirmed_action"] == "start"
+    assert datetime.fromisoformat(decision.attributes["heartbeat"]).tzinfo is not None
+    assert len(calls) == 3
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_cannot_start_without_the_stop_service(hass):
+    calls = await install_writer_smoke(hass)
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    assert calls[-1] == ("set_current", {"current_a": 6})
+    hass.services.async_remove("script", WRITER["stop"])
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert [action for action, _ in calls] == ["set_target", "set_current"]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_cancels_an_unconfirmed_start_when_connection_becomes_unknown(hass):
+    calls = await install_writer_smoke(hass)
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert calls[-1] == ("start", {})
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
+
+    hass.states.async_set(PLUG, "unknown")
+    await hass.async_block_till_done()
+    assert calls[-1] == ("stop", {})
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
+    hass.states.async_set(SESSION, "off")  # A new readback, not the pre-start idle sample.
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "stop"
+    hass.states.async_set(LOCATION, "unknown")
+    hass.states.async_set(PLUG, "on")
+    await hass.async_block_till_done()
+    assert [action for action, _ in calls] == ["set_target", "set_current", "start", "stop"]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_stops_if_an_unconfirmed_limit_no_longer_protects_headroom(hass):
+    calls = await install_writer_smoke(hass, charging=True, fail_stop=True)
+    assert calls == [("set_current", {"current_a": 9})]
+
+    hass.states.async_set(HOUSE_PHASES[1], "33", AMPS)
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 9}), ("stop", {})]
+    attrs = hass.states.get(DECISION).attributes
+    assert attrs["last_applied_limit_a"] == 16
+    assert attrs["last_confirmed_action"] is None
+    assert attrs["command_error"] == "stop: simulated stop failure"
+    assert attrs["charge_kind"] is None
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_stops_when_running_telemetry_expires_and_keeps_last_applied_limit(hass, freezer):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    calls = await install_writer_smoke(hass, charging=True)
+    hass.states.async_set(HOUSE_PHASES[1], "28", AMPS)
+    hass.states.async_set(CURRENT, "9", {**AMPS, "phase_draw_a": [None, 9, None]})
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 9})]
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
+
+    now = start + timedelta(seconds=61)
+    freezer.move_to(now)
+    async_fire_time_changed(hass, now)
+    await hass.async_block_till_done()
+    assert calls[-1] == ("stop", {})
+    attrs = hass.states.get(DECISION).attributes
+    assert attrs["applied_current_a"] is None
+    assert attrs["last_applied_limit_a"] == 9
+    assert datetime.fromisoformat(attrs["heartbeat"]) == now
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_honors_manual_pause_even_below_the_reserve(hass):
+    calls = await install_writer_smoke(hass)
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    hass.states.async_set(SESSION, "on")
+    await hass.async_block_till_done()
+    await hass.services.async_call("select", "select_option", {
+        "entity_id": MANUAL_OVERRIDE, "option": "Pause",
+    }, blocking=True)
+    await hass.async_block_till_done()
+    assert [action for action, _ in calls] == ["set_target", "set_current", "start", "stop"]
+    hass.states.async_set(SESSION, "off")
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "stop"
+    assert calls[-1] == ("stop", {})
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_default_shadow_never_calls_available_simulated_actuators(hass):
+    calls = await install_writer_smoke(hass, active=False, charging=True)
+    decision = hass.states.get(DECISION)
+    assert decision.state == "would_charge_now"
+    assert decision.attributes["requested_current_a"] == 9
+    assert "heartbeat" not in decision.attributes
+    hass.states.async_set(HOUSE_PHASES[1], "36", AMPS)
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).state == "would_pause"
+    assert calls == []
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

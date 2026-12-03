@@ -4,8 +4,12 @@
 
 **Blocked by:** 06 — Manual Override; 07 — Shadow current decision.
 
-**Status:** ready-for-agent
+**Status:** implemented and verified locally with simulated services; disabled on live HA.
 
-- [ ] Set and confirm the vehicle target before starting. Start only with verified home, plugged-in and safe inputs, and avoid repeated wake or start requests on unknown input.
-- [ ] Test that charging and current commands respect the decision and safety limits, and that shadow mode never issues them.
-- [ ] Publish a heartbeat, last applied limit, and last confirmed action for diagnostics and the watchdog. Do not enable the writer on the live instance.
+- [x] In-process HA smoke tests confirm the vehicle target and the 6 A initial limit from telemetry before start. They verify an unconfirmed start is not repeated and loss of verified connection stops the attempted session without issuing another start. Starts require fresh home, plug, battery, session, target, and electrical observations and all four services present. No wake action is provided.
+- [x] The public decision tests verify solar and equipment caps, busiest-phase protection, recovery timing, and the 6 A minimum. The HA smoke tests verify the resulting current reduction, stop when the pending reduction is no longer safe, stop on stale inputs or Manual Pause, failure reporting, and zero actuator calls in default shadow mode even with simulated services present.
+- [x] Active-mode diagnostics on `sensor.fabia_charge_decision` publish `heartbeat` (UTC ISO timestamp, refreshed on replan including the 15 s check), `last_applied_limit_a` (last valid observed limit; not proof it is still fresh), `last_confirmed_action` (readback, not service return), `charge_kind` (`solar`, `required_departure`, `grid`, or null), and `command_error`. No writer or watchdog was enabled on live HA.
+
+**Local verification:** 81 tests passed via the offline README command. Red tests demonstrated missing target-before-start handling, no stop on loss of connection during an unconfirmed start, no stop when a pending limit no longer protected headroom, and start without a stop service. Only the approved public decision and in-process HA smoke seams were used.
+
+**Adapter contract and gaps:** Normal install has no writer binding, no activation control, and no bundled actuator scripts. The local smoke fixture supplies a private config-entry binding for four distinct simulated `script` services (target percentage, per-phase current in amperes, start, stop) and two readback entities (vehicle target and whether the charger session is engaged, including an accepted start that is not yet drawing power). Active readbacks must report at least every 60 s and mark unreliable sources unavailable. Unconfirmed commands are not retried as starts or increases; service failures are diagnostic errors, and an unconfirmed stop is retried at most once per 30 s while there is evidence of a session or attempted start. The smoke tests verify calls and readback inside HA Core, not real script behavior, hardware acknowledgements, telemetry mapping or freshness, calibration, the dashboard, or cutover/rollback. The independent watchdog and its own verification belong to ticket 12; live bindings and enablement are not approved by this ticket.
