@@ -2,12 +2,19 @@
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from enum import StrEnum
 from math import isfinite
 from typing import ClassVar
 
 from .grid_prices import GridPriceSlot
 
 CONSERVATIVE_CHARGING_KW = 4.1
+
+
+class ManualOverride(StrEnum):
+    AUTOMATIC = "Automatic"
+    CHARGE_NOW = "Charge now"
+    PAUSE = "Pause"
 
 
 @dataclass(frozen=True)
@@ -17,6 +24,14 @@ class Observations:
     plugged_in: bool | None
     grid_power_w: float | None = None  # Positive import, negative export.
     charger_power_w: float | None = None
+
+    @property
+    def charging_at_home(self) -> bool:
+        power = self.charger_power_w
+        return (
+            self.at_home is True and self.plugged_in is True
+            and power is not None and isfinite(power) and power > 0
+        )
 
 
 @dataclass(frozen=True)
@@ -49,13 +64,22 @@ def plan_reserve(
     *,
     now: float = 0,
     previous: Plan | None = None,
+    solar_target_percent: int = 80,
+    manual_override: ManualOverride = ManualOverride.AUTOMATIC,
 ) -> Plan:
     """Restore the reserve first, then consider solar with consecutive observations.
 
     Pass the previous plan and time in seconds for solar qualification, and report
     unavailable or stale power as None.
     """
-    target = policy.minimum_charge_reserve
+    target = (
+        policy.minimum_charge_reserve if manual_override == ManualOverride.AUTOMATIC
+        else solar_target_percent
+    )
+    paused = (
+        Plan("pause" if observations.charging_at_home else "wait", "Manual Override: Pause.", target)
+        if manual_override == ManualOverride.PAUSE else None
+    )
     if observations.at_home is not True:
         reason = (
             "Fabia is away from home."
@@ -71,7 +95,17 @@ def plan_reserve(
     elif (battery := observations.battery_percent) is None or not 0 <= battery <= 100:
         reason = "Fabia's battery level is unverified."
     else:
-        if battery < target:
+        if paused is not None:
+            plan = paused
+        elif manual_override == ManualOverride.CHARGE_NOW:
+            plan = (
+                Plan("charge_now", "Manual Override: Charge now.", target)
+                if battery < target else Plan(
+                    "pause" if observations.charging_at_home else "wait",
+                    "Routine Charge Target is met.", target,
+                )
+            )
+        elif battery < target:
             plan = Plan("charge_now", "Battery is below the Minimum Charge Reserve.", target)
         else:
             plan = Plan("wait", "Minimum Charge Reserve is met.", target)
@@ -86,8 +120,8 @@ def plan_reserve(
             if charger is not None and grid is not None and isfinite(grid)
             else None
         )
-        if battery >= target:
-            plan = _plan_solar(battery, charger, grid, surplus, solar, now, previous)
+        if manual_override == ManualOverride.AUTOMATIC and battery >= target:
+            plan = _plan_solar(battery, charger, grid, surplus, solar, now, previous, solar_target_percent)
         return replace(
             plan,
             solar_surplus_w=surplus,
@@ -95,7 +129,7 @@ def plan_reserve(
                 max(0, plan.target_percent - battery) * solar.wall_kwh_per_percent
             ),
         )
-    return Plan("wait", reason, target)
+    return paused or Plan("wait", reason, target)
 
 
 @dataclass(frozen=True)
@@ -221,8 +255,7 @@ def plan_routine_grid(
     )
 
 
-def _plan_solar(battery, charger, grid, surplus, policy, now, previous):
-    target = 80
+def _plan_solar(battery, charger, grid, surplus, policy, now, previous, target):
     pause_if_charging = "pause" if charger is not None and charger > 0 else "wait"
     if battery >= target:
         return Plan(pause_if_charging, "Routine Charge Target is met.", target)

@@ -31,7 +31,7 @@ class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
             power_keys = ("grid_power", "charger_power")
             calibration_keys = ("minimum_surplus_w", "wall_kwh_per_percent")
             solar_keys = set(power_keys + calibration_keys)
-            if not solar_keys.intersection(user_input):
+            if not (solar_keys - {"charger_power"}).intersection(user_input):
                 return self.async_create_entry(title="Fabia", data=user_input)
             if not solar_keys.issubset(user_input):
                 errors["base"] = "incomplete_solar_configuration"
@@ -75,24 +75,41 @@ class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class FabiaOptionsFlow(OptionsFlowWithReload):
-    """Edit optional routine-grid policy without changing charger settings."""
+    """Edit shadow grid policy and departure timing."""
 
     async def async_step_init(self, user_input=None):
         errors = {}
+        departure_fields = {
+            "departure_wall_kwh_per_percent": ("kWh/%", 0.001, 10),
+            "departure_conservative_kw": ("kW", 0.01, 100),
+            "departure_finish_allowance_minutes": ("min", 0, 1440),
+        }
         if user_input is not None:
-            for key, value in user_input.items():
-                if not isfinite(value) or (key == "wall_kwh_per_percent" and value <= 0):
-                    errors[key] = "invalid_number"
+            if departure_fields.keys() & user_input.keys() and not all(
+                key in user_input and low <= user_input[key] <= high
+                for key, (_, low, high) in departure_fields.items()
+            ):
+                errors["base"] = "invalid_departure_timing"
+            for key in ("price_ceiling_dkk_per_kwh", "wall_kwh_per_percent"):
+                if key in user_input:
+                    value = user_input[key]
+                    if not isfinite(value) or (key == "wall_kwh_per_percent" and value <= 0):
+                        errors[key] = "invalid_number"
             if not errors:
                 return self.async_create_entry(data=user_input)
+
         fields = {vol.Optional("price_ceiling_dkk_per_kwh"): vol.Coerce(float)}
         if "wall_kwh_per_percent" not in self.config_entry.data:
             fields[vol.Optional("wall_kwh_per_percent")] = vol.Coerce(float)
-        schema = vol.Schema(fields)
+        fields.update({
+            vol.Optional(key): NumberSelector(NumberSelectorConfig(
+                unit_of_measurement=unit, min=low, max=high, step="any",
+            )) for key, (unit, low, high) in departure_fields.items()
+        })
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                schema, self.config_entry.options if user_input is None else user_input
+                vol.Schema(fields), self.config_entry.options if user_input is None else user_input
             ),
             errors=errors,
         )
