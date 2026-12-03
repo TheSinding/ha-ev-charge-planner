@@ -150,7 +150,30 @@ async def test_shadow_solar_replans_from_fresh_meter_and_battery_reports(hass, f
         await hass.async_block_till_done()
         assert hass.states.get(DECISION).attributes["remaining_wall_kwh"] == 4
 
-        now = start + timedelta(seconds=242)
+        # Both state changes reach HA before its scheduled callbacks can run.
+        freezer.move_to(start + timedelta(seconds=182))
+        hass.states.async_set(GRID, "0.3", {"unit_of_measurement": "kW"})
+        freezer.move_to(start + timedelta(seconds=183))
+        hass.states.async_set(GRID, "-1.8", {"unit_of_measurement": "kW"})
+        await hass.async_block_till_done()
+        decision = hass.states.get(DECISION)
+        assert decision.state == "would_wait"
+        assert decision.attributes["reason"] == "Waiting for sustained Solar Surplus."
+        assert decision.attributes["solar_surplus_w"] == 1800
+
+        for seconds, expected in (
+            (228, "would_wait"),
+            (273, "would_wait"),
+            (302, "would_wait"),
+            (303, "would_charge_solar"),
+        ):
+            freezer.move_to(start + timedelta(seconds=seconds))
+            hass.states.async_set(GRID, "-1.8", {"unit_of_measurement": "kW"})
+            hass.states.async_set(CHARGER, "0", {"unit_of_measurement": "W"})
+            await hass.async_block_till_done()
+            assert hass.states.get(DECISION).state == expected
+
+        now = start + timedelta(seconds=364)
         freezer.move_to(now)
         async_fire_time_changed(hass, now)
         await hass.async_block_till_done()

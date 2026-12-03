@@ -1,6 +1,6 @@
 """Publish hypothetical charging decisions as a Home Assistant sensor."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.const import (
@@ -10,7 +10,7 @@ from homeassistant.const import (
     STATE_OFF,
     STATE_ON,
 )
-from homeassistant.core import callback
+from homeassistant.core import State, callback
 from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_state_report_event,
@@ -48,6 +48,7 @@ class FabiaDecisionSensor(SensorEntity):
         )
         self._policy = ReservePolicy(solar=solar)
         self._previous = None
+        self._input_states: dict[str, tuple[State, datetime]] = {}
 
     async def async_added_to_hass(self):
         inputs = [self._battery, self._location, self._plug]
@@ -61,30 +62,43 @@ class FabiaDecisionSensor(SensorEntity):
                 async_track_time_interval(self.hass, self._replan, timedelta(seconds=15))
             )
         self.async_on_remove(async_track_state_change_event(self.hass, inputs, self._input_changed))
-        self._refresh()
+        for entity_id in inputs:
+            if (state := self.hass.states.get(entity_id)) is not None:
+                self._input_states[entity_id] = (state, state.last_reported)
+        self._refresh(dt_util.utcnow())
 
     @callback
     def _input_changed(self, event):
-        if event.data["entity_id"] in (self._grid_power, self._charger_power):
-            old_report = event.data.get("old_last_reported")
-            if old_report is None and (old_state := event.data.get("old_state")) is not None:
-                old_report = old_state.last_reported
-            if old_report is None or event.time_fired - old_report > POWER_MAX_AGE:
+        entity_id = event.data["entity_id"]
+        now = event.time_fired
+        if entity_id in (self._grid_power, self._charger_power):
+            previous = self._input_states.get(entity_id)
+            if previous is None or now - previous[1] > POWER_MAX_AGE:
                 self._previous = None
-        self._replan(event)
+
+        # HA schedules these callbacks and can advance the state machine before
+        # they run. Keep each event's state and report time in delivery order.
+        if (state := event.data["new_state"]) is None:
+            self._input_states.pop(entity_id, None)
+        else:
+            self._input_states[entity_id] = (state, now)
+        self._replan(now)
 
     @callback
-    def _replan(self, _):
-        self._refresh()
+    def _replan(self, now):
+        self._refresh(now)
         self.async_write_ha_state()
 
     def _read_state(self, entity_id):
-        state = self.hass.states.get(entity_id)
-        return state.state if state else None
+        sample = self._input_states.get(entity_id)
+        return sample[0].state if sample else None
 
     def _read_power(self, entity_id, now):
-        state = self.hass.states.get(entity_id)
-        if state is None or not timedelta(0) <= now - state.last_reported <= POWER_MAX_AGE:
+        sample = self._input_states.get(entity_id)
+        if sample is None:
+            return None
+        state, reported_at = sample
+        if not timedelta(0) <= now - reported_at <= POWER_MAX_AGE:
             return None
         scale = {"W": 1, "kW": 1000}.get(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT))
         if scale is None:
@@ -94,8 +108,7 @@ class FabiaDecisionSensor(SensorEntity):
         except ValueError:
             return None
 
-    def _refresh(self):
-        now = dt_util.utcnow()
+    def _refresh(self, now):
         solar_enabled = self._policy.solar is not None
         try:
             battery = float(self._read_state(self._battery))
