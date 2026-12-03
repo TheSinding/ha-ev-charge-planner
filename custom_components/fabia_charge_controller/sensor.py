@@ -29,7 +29,16 @@ from .current import CurrentCaps, CurrentObservations, decide_current
 from .departure import DepartureRequest, DepartureTiming, plan_departure
 from .grid_price_sensor import FabiaGridPriceSensor
 from .grid_prices import GridPriceSlot
-from .planner import ManualOverride, Observations, ReservePolicy, SolarPolicy, plan_reserve
+from .planner import (
+    ManualOverride,
+    Observations,
+    ReservePolicy,
+    RoutineGridPlan,
+    RoutineGridPolicy,
+    SolarPolicy,
+    plan_reserve,
+    plan_routine_grid,
+)
 
 FULL_BY = "input_datetime.fabia_full_by"
 GRID_PRICES = "sensor.fabia_grid_prices"
@@ -40,8 +49,9 @@ SCAN_INTERVAL = timedelta(minutes=15)
 
 async def async_setup_entry(hass, entry, async_add_entities):
     """Add the shadow decision and grid price sensors."""
-    async_add_entities([FabiaDecisionSensor(entry)])
-    async_add_entities([FabiaGridPriceSensor()], update_before_add=True)
+    prices = FabiaGridPriceSensor()
+    async_add_entities([FabiaDecisionSensor(entry, prices)])
+    async_add_entities([prices], update_before_add=True)
 
 
 class FabiaDecisionSensor(SensorEntity):
@@ -51,9 +61,14 @@ class FabiaDecisionSensor(SensorEntity):
     _attr_unique_id = "fabia_charge_decision"
     _attr_should_poll = False
 
-    def __init__(self, entry):
+    def __init__(self, entry, prices):
         self._entry = entry
         entity_ids, options = entry.data, entry.options
+        self._prices = prices
+        self._routine_policy = RoutineGridPolicy(
+            options.get("price_ceiling_dkk_per_kwh"), options.get("wall_kwh_per_percent")
+        )
+        self._cancel_window_update = None
         self._battery = entity_ids["battery"]
         self._location = entity_ids["at_home"]
         self._plug = entity_ids["plugged_in"]
@@ -106,13 +121,21 @@ class FabiaDecisionSensor(SensorEntity):
         for entity_id in inputs:
             if (state := self.hass.states.get(entity_id)) is not None:
                 self._input_states[entity_id] = (state, state.last_reported)
+        self._prices.on_prices_updated = self._decision_changed
+        self.async_on_remove(self._remove_price_updates)
         self.async_on_remove(
-            async_dispatcher_connect(self.hass, MANUAL_OVERRIDE_CHANGED, self._override_changed)
+            async_dispatcher_connect(self.hass, MANUAL_OVERRIDE_CHANGED, self._decision_changed)
         )
         self._refresh(dt_util.utcnow())
 
     @callback
-    def _override_changed(self):
+    def _remove_price_updates(self):
+        self._prices.on_prices_updated = None
+        if self._cancel_window_update is not None:
+            self._cancel_window_update()
+
+    @callback
+    def _decision_changed(self, _scheduled_at=None):
         self._replan(dt_util.utcnow())
 
     @callback
@@ -274,14 +297,18 @@ class FabiaDecisionSensor(SensorEntity):
             self._plan_full_by(observations, now, manual_override)
             if self._departure_timing else (None, {})
         )
-        plan = plan_reserve(
-            observations,
-            self._policy,
-            now=now.timestamp(),
-            previous=self._previous,
-            solar_target_percent=departure.target_percent if departure else 80,
-            manual_override=manual_override,
-        )
+        if departure is None and manual_override == ManualOverride.AUTOMATIC:
+            plan = plan_routine_grid(
+                observations, self._routine_policy, now, self._prices.slots,
+                coverage_end=self._prices.coverage_end, reserve_policy=self._policy,
+                previous=self._previous,
+            )
+        else:
+            plan = plan_reserve(
+                observations, self._policy, now=now.timestamp(), previous=self._previous,
+                solar_target_percent=departure.target_percent if departure else 80,
+                manual_override=manual_override,
+            )
         self._previous = plan
         selected = departure or plan
         if (
@@ -330,6 +357,31 @@ class FabiaDecisionSensor(SensorEntity):
                 solar_surplus_w=plan.solar_surplus_w,
                 remaining_wall_kwh=(departure.energy_needed_kwh if departure else plan.remaining_wall_kwh),
             )
+        if self._cancel_window_update is not None:
+            self._cancel_window_update()
+            self._cancel_window_update = None
+        if isinstance(plan, RoutineGridPlan):
+            first = plan.windows[0] if plan.windows else None
+            self._attr_extra_state_attributes.update({
+                "windows": [
+                    {
+                        "start": window.start.isoformat(),
+                        "end": window.end.isoformat(),
+                        "energy_kwh": window.energy_kwh,
+                        "price_dkk_per_kwh": window.price_dkk_per_kwh,
+                    }
+                    for window in plan.windows
+                ],
+                "estimated_energy_needed_kwh": plan.estimated_energy_needed_kwh,
+                "estimated_priced_windows_cost_dkk": plan.estimated_priced_windows_cost_dkk,
+                "price_coverage_complete": plan.price_coverage_complete,
+                "next_start": first.start.isoformat() if first else None,
+                "predicted_finish": plan.predicted_finish.isoformat() if plan.predicted_finish else None,
+            })
+            if first is not None:
+                self._cancel_window_update = async_track_point_in_utc_time(
+                    self.hass, self._decision_changed, first.start if first.start > now else first.end
+                )
         if self._previous_current is not None:
             self._attr_extra_state_attributes.update(
                 requested_current_a=self._previous_current.requested_current_a,

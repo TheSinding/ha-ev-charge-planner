@@ -20,6 +20,11 @@ class FabiaGridPriceSensor(SensorEntity):
     _attr_name = "Fabia Grid Prices"
     _attr_unique_id = "fabia_grid_prices"
 
+    def __init__(self):
+        self.slots = []
+        self.coverage_end = None
+        self.on_prices_updated = None
+
     def _records(self, entity_id):
         state = self.hass.states.get(entity_id)
         if state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
@@ -72,6 +77,8 @@ class FabiaGridPriceSensor(SensorEntity):
             )
             if now < slot.end <= boundary
         ]
+        self.slots = slots
+        self.coverage_end = boundary
         gaps = []
         covered_until = now
         known_slots = 0
@@ -97,3 +104,5 @@ class FabiaGridPriceSensor(SensorEntity):
                 for slot in slots
             ],
         }
+        if self.on_prices_updated is not None:
+            self.on_prices_updated()

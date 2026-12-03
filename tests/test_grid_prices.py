@@ -3,9 +3,11 @@ from unittest.mock import patch
 import pytest
 from homeassistant.components.nordpool.services import SERVICE_GET_PRICES_SCHEMA
 from homeassistant.core import ServiceRegistry, SupportsResponse
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.fabia_charge_controller import DOMAIN
 
@@ -40,7 +42,7 @@ def variable_rates(**overrides):
     }
 
 
-async def install(hass, published, *, options=None):
+async def install(hass, published, *, data=None, options=None):
     nord_pool = MockConfigEntry(domain="nordpool")
     nord_pool.add_to_hass(hass)
     charge_controller = MockConfigEntry(
@@ -49,6 +51,7 @@ async def install(hass, published, *, options=None):
             "battery": "sensor.battery",
             "at_home": "binary_sensor.home",
             "plugged_in": "binary_sensor.plug",
+            **(data or {}),
         },
         options=options,
     )
@@ -268,6 +271,120 @@ async def test_ambiguous_published_intervals_do_not_count_as_known_coverage(
 
     assert state.state == "0"
     assert state.attributes["gaps"] == [state.attributes["coverage_window"]]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_shadow_routine_options_publish_a_priced_window_without_actuation(hass, freezer):
+    freezer.move_to("2026-12-03T08:00:00Z")
+    hass.states.async_set("sensor.battery", "65")
+    hass.states.async_set("binary_sensor.home", "on")
+    hass.states.async_set("binary_sensor.plug", "on")
+    hass.states.async_set(FLOW, "cached", {"records": [flow_record(Price10=0.2)]})
+    hass.states.async_set(RATES, "verified", {"records": [variable_rates()]})
+    await install(hass, {"2026-12-03": [spot(
+        "2026-12-03T08:10:00Z", "2026-12-03T08:25:00Z", -1000
+    )]})
+    decision_entity = "sensor.fabia_charge_decision"
+    decision = hass.states.get(decision_entity)
+    assert decision.state == "would_wait"
+    assert decision.attributes["windows"] == []
+
+    actual_call = ServiceRegistry.async_call
+
+    async def read_only(registry, domain, service, *args, **kwargs):
+        assert (domain, service) == ("nordpool", ACTION)
+        return await actual_call(registry, domain, service, *args, **kwargs)
+
+    with patch.object(ServiceRegistry, "async_call", read_only):
+        entry, = hass.config_entries.async_entries(DOMAIN)
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        assert form["type"] is FlowResultType.FORM
+        result = await hass.config_entries.options.async_configure(
+            form["flow_id"], {"price_ceiling_dkk_per_kwh": -0.5, "wall_kwh_per_percent": 0.41}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+
+        decision = hass.states.get(decision_entity)
+        assert decision.state == "would_wait"
+        assert decision.attributes["hypothetical"] is True
+        assert decision.attributes["target_percent"] == 80
+        assert decision.attributes["windows"] == [{
+            "start": "2026-12-03T08:10:00+00:00",
+            "end": "2026-12-03T08:25:00+00:00",
+            "energy_kwh": pytest.approx(1.025),
+            "price_dkk_per_kwh": -0.625,
+        }]
+        assert decision.attributes["estimated_energy_needed_kwh"] == pytest.approx(6.15)
+        assert decision.attributes["estimated_priced_windows_cost_dkk"] == pytest.approx(-0.640625)
+        assert decision.attributes["price_coverage_complete"] is False
+        assert decision.attributes["predicted_finish"] is None
+
+        freezer.move_to("2026-12-03T08:10:00Z")
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+        assert hass.states.get(decision_entity).state == "would_charge_now"
+
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            form["flow_id"], {"wall_kwh_per_percent": 0.41}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        decision = hass.states.get(decision_entity)
+        assert decision.state == "would_wait"
+        assert decision.attributes["windows"] == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("grid_reading", ["importing", "unavailable", "stale"])
+async def test_shadow_routine_pause_keeps_future_grid_schedule_visible(hass, freezer, grid_reading):
+    freezer.move_to("2026-12-03T08:00:00Z")
+    hass.states.async_set("sensor.battery", "77.5")
+    hass.states.async_set("binary_sensor.home", "on")
+    hass.states.async_set("binary_sensor.plug", "on")
+    hass.states.async_set("sensor.grid_power", "4100", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.charger_power", "4100", {"unit_of_measurement": "W"})
+    hass.states.async_set(FLOW, "cached", {"records": [flow_record(Price10=0.2)]})
+    hass.states.async_set(RATES, "verified", {"records": [variable_rates()]})
+    await install(hass, {"2026-12-03": [spot(
+        "2026-12-03T08:10:00Z", "2026-12-03T08:25:00Z", -1000
+    )]}, data={
+        "grid_power": "sensor.grid_power",
+        "charger_power": "sensor.charger_power",
+        "minimum_surplus_w": 1400,
+        "wall_kwh_per_percent": 0.41,
+    }, options={"price_ceiling_dkk_per_kwh": 0})
+
+    assert hass.states.get("sensor.fabia_charge_decision").state == "would_pause"
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
+        if grid_reading == "unavailable":
+            hass.states.async_set("sensor.grid_power", "unavailable")
+        elif grid_reading == "stale":
+            freezer.move_to("2026-12-03T08:01:01Z")
+            hass.states.async_set("sensor.charger_power", "4100", {"unit_of_measurement": "W"})
+            async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+        call.assert_not_called()
+
+    decision = hass.states.get("sensor.fabia_charge_decision")
+    assert decision.state == "would_pause"
+    assert decision.attributes["mode"] == "shadow"
+    assert decision.attributes["hypothetical"] is True
+    if grid_reading != "importing":
+        assert decision.attributes["reason"] == "Grid power is unverified."
+        assert decision.attributes["solar_surplus_w"] is None
+    assert decision.attributes["windows"] == [{
+        "start": "2026-12-03T08:10:00+00:00",
+        "end": "2026-12-03T08:25:00+00:00",
+        "energy_kwh": pytest.approx(1.025),
+        "price_dkk_per_kwh": -0.625,
+    }]
+    assert decision.attributes["next_start"] == "2026-12-03T08:10:00+00:00"
+    assert decision.attributes["predicted_finish"] == "2026-12-03T08:25:00+00:00"
+    assert decision.attributes["estimated_energy_needed_kwh"] == pytest.approx(1.025)
+    assert decision.attributes["estimated_priced_windows_cost_dkk"] == pytest.approx(-0.640625)
+    assert decision.attributes["price_coverage_complete"] is False
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

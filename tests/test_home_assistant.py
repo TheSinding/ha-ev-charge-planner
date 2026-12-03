@@ -134,7 +134,7 @@ async def test_shadow_install_publishes_reserve_plan_without_calling_services(ha
         assert decision.attributes["reason"] == "Battery is below the Minimum Charge Reserve."
 
         for entity_id, blocked, restored, reason in (
-            (BATTERY, "45", "44", "Minimum Charge Reserve is met."),
+            (BATTERY, "45", "44", "No routine grid price ceiling is set."),
             (BATTERY, "unavailable", "44", "Fabia's battery level is unverified."),
             (LOCATION, "not_home", "home", "Fabia is away from home."),
             (LOCATION, "unknown", "home", "Fabia's location is unverified."),
