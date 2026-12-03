@@ -242,9 +242,11 @@ def plan_routine_grid(
         else:
             reason = "Waiting for a selected routine grid window."
 
-    # A solar-only pause for grid import cannot veto an open routine grid window.
+    # Pause for current grid import without hiding later routine windows.
     if reserve.action == "pause" and action != "charge_now":
-        return reserve
+        if not windows:
+            return reserve
+        action, reason = reserve.action, reserve.reason
 
     return RoutineGridPlan(
         action,
