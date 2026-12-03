@@ -95,3 +95,30 @@ def test_qualified_solar_takes_precedence_over_a_cheap_grid_window():
         coverage_end=at(3), reserve_policy=reserve, previous=first,
     )
     assert qualified.action == "charge_solar"
+
+
+def test_routine_grid_window_stays_open_when_charging_begins_importing():
+    policy = RoutineGridPolicy(price_ceiling_dkk_per_kwh=0)
+    slots = [slot(0, 1, -0.5), slot(1, 2, 0.1), slot(2, 3, -0.5)]
+    reserve = ReservePolicy(solar=SolarPolicy(1400, 0.41))
+    start = plan_routine_grid(
+        Observations(65, True, True, grid_power_w=0, charger_power_w=0),
+        policy, NOW, slots, coverage_end=at(3), reserve_policy=reserve,
+    )
+    assert start.action == "charge_now"
+
+    importing = Observations(65, True, True, grid_power_w=4100, charger_power_w=4100)
+    now = NOW + timedelta(minutes=1)
+    running = plan_routine_grid(
+        importing, policy, now, slots, coverage_end=at(3), reserve_policy=reserve, previous=start,
+    )
+    assert running.action == "charge_now"
+    assert running.target_percent == 80
+    assert [(window.start, window.end) for window in running.windows] == [
+        (now, at(1)), (at(2), at(2.5) + timedelta(minutes=1)),
+    ]
+
+    expired = plan_routine_grid(
+        importing, policy, at(1), slots, coverage_end=at(3), reserve_policy=reserve, previous=running,
+    )
+    assert expired.action == "pause"
