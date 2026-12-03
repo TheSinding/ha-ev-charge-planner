@@ -1,5 +1,6 @@
 """Publish hypothetical charging decisions and upcoming grid prices."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from homeassistant.components.sensor import SensorEntity
@@ -18,10 +19,12 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS
+from .current import CurrentCaps, CurrentObservations, decide_current
 from .grid_price_sensor import FabiaGridPriceSensor
 from .planner import Observations, ReservePolicy, SolarPolicy, plan_reserve
 
-POWER_MAX_AGE = timedelta(seconds=60)
+METER_MAX_AGE = timedelta(seconds=60)
 SCAN_INTERVAL = timedelta(minutes=15)
 
 
@@ -50,16 +53,26 @@ class FabiaDecisionSensor(SensorEntity):
             else None
         )
         self._policy = ReservePolicy(solar=solar)
+        self._power_inputs = (self._grid_power, self._charger_power) if solar else ()
+        self._current_inputs = (
+            tuple(entity_ids[key] for key in CURRENT_ENTITY_KEYS)
+            if "charger_current" in entity_ids else ()
+        )
+        self._current_caps = (
+            CurrentCaps(*(entity_ids[key] for key in CURRENT_CAP_KEYS))
+            if self._current_inputs else None
+        )
         self._previous = None
+        self._previous_current = None
         self._input_states: dict[str, tuple[State, datetime]] = {}
 
     async def async_added_to_hass(self):
         inputs = [self._battery, self._location, self._plug]
-        if self._policy.solar is not None:
-            power_inputs = [self._grid_power, self._charger_power]
-            inputs.extend(power_inputs)
+        meter_inputs = [*self._power_inputs, *self._current_inputs]
+        if meter_inputs:
+            inputs.extend(meter_inputs)
             self.async_on_remove(
-                async_track_state_report_event(self.hass, power_inputs, self._input_changed)
+                async_track_state_report_event(self.hass, meter_inputs, self._input_changed)
             )
             self.async_on_remove(
                 async_track_time_interval(self.hass, self._replan, timedelta(seconds=15))
@@ -74,10 +87,12 @@ class FabiaDecisionSensor(SensorEntity):
     def _input_changed(self, event):
         entity_id = event.data["entity_id"]
         now = event.time_fired
-        if entity_id in (self._grid_power, self._charger_power):
-            previous = self._input_states.get(entity_id)
-            if previous is None or now - previous[1] > POWER_MAX_AGE:
+        previous = self._input_states.get(entity_id)
+        if previous is None or now - previous[1] > METER_MAX_AGE:
+            if entity_id in self._power_inputs:
                 self._previous = None
+            if entity_id in self._current_inputs and self._previous_current is not None:
+                self._previous_current = replace(self._previous_current, recovery_since=None)
 
         # HA schedules these callbacks and can advance the state machine before
         # they run. Keep each event's state and report time in delivery order.
@@ -96,12 +111,14 @@ class FabiaDecisionSensor(SensorEntity):
         sample = self._input_states.get(entity_id)
         return sample[0].state if sample else None
 
-    def _read_power(self, entity_id, now):
+    def _fresh_state(self, entity_id, now):
         sample = self._input_states.get(entity_id)
-        if sample is None:
-            return None
-        state, reported_at = sample
-        if not timedelta(0) <= now - reported_at <= POWER_MAX_AGE:
+        if sample and timedelta(0) <= now - sample[1] <= METER_MAX_AGE:
+            return sample[0]
+        return None
+
+    def _read_power(self, entity_id, now):
+        if (state := self._fresh_state(entity_id, now)) is None:
             return None
         scale = {"W": 1, "kW": 1000}.get(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT))
         if scale is None:
@@ -110,6 +127,27 @@ class FabiaDecisionSensor(SensorEntity):
             return float(state.state) * scale
         except ValueError:
             return None
+
+    @staticmethod
+    def _amps(state):
+        if state and state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) == "A":
+            try:
+                return float(state.state)
+            except ValueError:
+                pass
+        return None
+
+    def _read_current(self, now):
+        l1, l2, l3, charger = (self._fresh_state(key, now) for key in self._current_inputs)
+        draw = charger.attributes.get("phase_draw_a") if charger else None
+        if not (
+            isinstance(draw, (list, tuple)) and len(draw) == 3
+            and all(value is None or type(value) in (int, float) for value in draw)
+        ):
+            draw = None
+        return CurrentObservations(
+            (self._amps(l1), self._amps(l2), self._amps(l3)), draw, self._amps(charger)
+        )
 
     def _refresh(self, now):
         solar_enabled = self._policy.solar is not None
@@ -137,7 +175,18 @@ class FabiaDecisionSensor(SensorEntity):
             previous=self._previous,
         )
         self._previous = plan
-        self._attr_native_value = f"would_{plan.action}"
+        action = plan.action
+        if self._current_caps is not None:
+            current = decide_current(
+                plan, self._read_current(now), self._current_caps,
+                now=now.timestamp(), previous=self._previous_current,
+            )
+            self._previous_current = current
+            action = current.action
+            if plan.action == "charge_solar" and action == "pause":
+                self._previous = None  # Requalify Solar Surplus before another start.
+
+        self._attr_native_value = f"would_{action}"
         self._attr_extra_state_attributes = {
             "mode": "shadow",
             "hypothetical": plan.hypothetical,
@@ -148,4 +197,10 @@ class FabiaDecisionSensor(SensorEntity):
             self._attr_extra_state_attributes.update(
                 solar_surplus_w=plan.solar_surplus_w,
                 remaining_wall_kwh=plan.remaining_wall_kwh,
+            )
+        if self._previous_current is not None:
+            self._attr_extra_state_attributes.update(
+                requested_current_a=self._previous_current.requested_current_a,
+                applied_current_a=self._previous_current.applied_current_a,
+                current_binding_constraint=self._previous_current.binding_constraint,
             )

@@ -11,7 +11,7 @@ from homeassistant.helpers.selector import (
 )
 import voluptuous as vol
 
-from . import DOMAIN
+from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, DOMAIN
 
 
 class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -25,17 +25,26 @@ class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
             power_keys = ("grid_power", "charger_power")
             calibration_keys = ("minimum_surplus_w", "wall_kwh_per_percent")
             solar_keys = set(power_keys + calibration_keys)
-            if not solar_keys.intersection(user_input):
-                return self.async_create_entry(title="Fabia", data=user_input)
-            if not solar_keys.issubset(user_input):
-                errors["base"] = "incomplete_solar_configuration"
-            elif user_input["grid_power"] == user_input["charger_power"]:
-                errors["base"] = "same_power_sensor"
-            elif not all(
-                isfinite(user_input[key]) and user_input[key] > 0 for key in calibration_keys
-            ):
-                errors["base"] = "invalid_solar_calibration"
-            else:
+            if solar_keys.intersection(user_input):
+                if not solar_keys.issubset(user_input):
+                    errors["base"] = "incomplete_solar_configuration"
+                elif user_input["grid_power"] == user_input["charger_power"]:
+                    errors["base"] = "same_power_sensor"
+                elif not all(
+                    isfinite(user_input[key]) and user_input[key] > 0 for key in calibration_keys
+                ):
+                    errors["base"] = "invalid_solar_calibration"
+            current_keys = set(CURRENT_ENTITY_KEYS + CURRENT_CAP_KEYS)
+            if not errors and current_keys.intersection(user_input):
+                if not current_keys.issubset(user_input):
+                    errors["base"] = "incomplete_current_configuration"
+                elif len({user_input[key] for key in CURRENT_ENTITY_KEYS}) != len(CURRENT_ENTITY_KEYS):
+                    errors["base"] = "duplicate_current_sensor"
+                elif not all(
+                    isfinite(user_input[key]) and user_input[key] > 0 for key in CURRENT_CAP_KEYS
+                ):
+                    errors["base"] = "invalid_current_caps"
+            if not errors:
                 return self.async_create_entry(title="Fabia", data=user_input)
         return self.async_show_form(
             step_id="user",
@@ -63,6 +72,16 @@ class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Optional("wall_kwh_per_percent"): NumberSelector(
                         NumberSelectorConfig(unit_of_measurement="kWh/%", step="any")
                     ),
+                    **{
+                        vol.Optional(key): EntitySelector(EntitySelectorConfig(domain="sensor"))
+                        for key in CURRENT_ENTITY_KEYS
+                    },
+                    **{
+                        vol.Optional(key): NumberSelector(
+                            NumberSelectorConfig(unit_of_measurement=unit, step="any")
+                        )
+                        for key, unit in zip(CURRENT_CAP_KEYS, ("A", "A", "V"), strict=True)
+                    },
                 }
             ),
         )
