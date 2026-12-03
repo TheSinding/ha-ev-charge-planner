@@ -143,6 +143,9 @@ class FabiaDecisionSensor(SensorEntity):
         for entity_id in self._inputs:
             if (state := self.hass.states.get(entity_id)) is not None:
                 self._input_states[entity_id] = (state, state.last_reported)
+        if self._writer is not None:
+            # Cached "on" is evidence to stop, never fresh readback to authorize charging.
+            self._writer.was_running = self._read_state(self._writer.session_sensor) == STATE_ON
         self._prices.on_prices_updated = self._decision_changed
         self.async_on_remove(self._remove_price_updates)
         self.async_on_remove(
@@ -500,7 +503,10 @@ class FabiaDecisionSensor(SensorEntity):
             target=target, limit=limit, desired_target=plan.target_percent,
             desired_limit=current.requested_current_a, drawing=drawing,
         )
-        stopping = writer.stop_requested_at is not None or (command is not None and command[0] == "stop")
+        stopping = (
+            writer.stop_required or writer.stop_requested_at is not None
+            or (command is not None and command[0] == "stop")
+        )
         self._attr_native_value = "pause" if stopping else current.action
         self._attr_extra_state_attributes.update(
             mode="active", hypothetical=False, heartbeat=now.isoformat(),

@@ -38,6 +38,7 @@ class ActiveWriter:
         self.task = None
         self.pending = None
         self.pending_since = None
+        self.stop_required = False
         self.stop_requested_at = None
         self.stop_sample = None
         self.was_running = False
@@ -80,12 +81,16 @@ class ActiveWriter:
 
     def command(self, now, *, eligible, plugged_in, running, target, limit, desired_target,
                 desired_limit, drawing):
-        if plugged_in is False:
+        if self.pending == ("start", True):
+            if not eligible and self.stop_requested_at is None:
+                # Preserve the stop intent even if eligibility returns during the start call.
+                self.stop_required = True
+        elif plugged_in is False:
             self.pending = None
         if self.task is not None:
             return None
-        if not eligible or self.stop_requested_at is not None:
-            if self.was_running or drawing or self.pending == ("start", True):
+        if self.stop_required or not eligible or self.stop_requested_at is not None:
+            if self.stop_required or self.was_running or drawing or self.pending == ("start", True):
                 if (self.stop_requested_at is None
                         or now - self.stop_requested_at >= timedelta(seconds=30)):
                     return "stop", None
@@ -106,6 +111,7 @@ class ActiveWriter:
     async def execute(self, hass, now, command, session_sample):
         action, value = command
         if action == "stop":
+            self.stop_required = False
             self.stop_requested_at = now
             self.stop_sample = session_sample
         else:
