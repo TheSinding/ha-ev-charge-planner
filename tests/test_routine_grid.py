@@ -5,7 +5,9 @@ import pytest
 from custom_components.fabia_charge_controller.grid_prices import GridPriceSlot
 from custom_components.fabia_charge_controller.planner import (
     Observations,
+    ReservePolicy,
     RoutineGridPolicy,
+    SolarPolicy,
     plan_routine_grid,
 )
 
@@ -76,3 +78,20 @@ def test_routine_prices_do_not_override_reserve_target_or_missing_calibration(
 
     assert plan.action == action
     assert plan.target_percent == target
+
+
+def test_qualified_solar_takes_precedence_over_a_cheap_grid_window():
+    policy = RoutineGridPolicy(price_ceiling_dkk_per_kwh=0)
+    slots = [slot(0, 3, -0.5)]
+    reserve = ReservePolicy(solar=SolarPolicy(1400, 0.41))
+    observations = Observations(65, True, True, grid_power_w=-1800, charger_power_w=0)
+    first = plan_routine_grid(
+        observations, policy, NOW, slots, coverage_end=at(3), reserve_policy=reserve
+    )
+    assert first.action == "charge_now"
+
+    qualified = plan_routine_grid(
+        observations, policy, NOW + timedelta(minutes=2), slots,
+        coverage_end=at(3), reserve_policy=reserve, previous=first,
+    )
+    assert qualified.action == "charge_solar"
