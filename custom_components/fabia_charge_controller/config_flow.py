@@ -1,7 +1,14 @@
-"""Select Fabia's three existing Home Assistant entities."""
+"""Configure read-only sources for Fabia's shadow decisions."""
+
+from math import isfinite
 
 from homeassistant.config_entries import ConfigFlow
-from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+)
 import voluptuous as vol
 
 from . import DOMAIN
@@ -13,10 +20,26 @@ class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None):
         if self._async_current_entries():
             return self.async_abort(reason="already_configured")
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(title="Fabia", data=user_input)
+            power_keys = ("grid_power", "charger_power")
+            calibration_keys = ("minimum_surplus_w", "wall_kwh_per_percent")
+            solar_keys = set(power_keys + calibration_keys)
+            if not solar_keys.intersection(user_input):
+                return self.async_create_entry(title="Fabia", data=user_input)
+            if not solar_keys.issubset(user_input):
+                errors["base"] = "incomplete_solar_configuration"
+            elif user_input["grid_power"] == user_input["charger_power"]:
+                errors["base"] = "same_power_sensor"
+            elif not all(
+                isfinite(user_input[key]) and user_input[key] > 0 for key in calibration_keys
+            ):
+                errors["base"] = "invalid_solar_calibration"
+            else:
+                return self.async_create_entry(title="Fabia", data=user_input)
         return self.async_show_form(
             step_id="user",
+            errors=errors,
             data_schema=vol.Schema(
                 {
                     vol.Required("battery"): EntitySelector(
@@ -27,6 +50,18 @@ class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
                     ),
                     vol.Required("plugged_in"): EntitySelector(
                         EntitySelectorConfig(domain="binary_sensor")
+                    ),
+                    vol.Optional("grid_power"): EntitySelector(
+                        EntitySelectorConfig(domain="sensor")
+                    ),
+                    vol.Optional("charger_power"): EntitySelector(
+                        EntitySelectorConfig(domain="sensor")
+                    ),
+                    vol.Optional("minimum_surplus_w"): NumberSelector(
+                        NumberSelectorConfig(unit_of_measurement="W", step="any")
+                    ),
+                    vol.Optional("wall_kwh_per_percent"): NumberSelector(
+                        NumberSelectorConfig(unit_of_measurement="kWh/%", step="any")
                     ),
                 }
             ),
