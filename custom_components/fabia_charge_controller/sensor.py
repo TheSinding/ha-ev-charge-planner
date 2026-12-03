@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 
 from homeassistant.components import persistent_notification
 from homeassistant.components.sensor import SensorEntity
@@ -179,15 +180,18 @@ class FabiaDecisionSensor(SensorEntity):
         if scale is None:
             return None
         try:
-            return float(state.state) * scale
+            power = float(state.state) * scale
         except ValueError:
             return None
+        return power if isfinite(power) else None
 
     @staticmethod
     def _amps(state):
         if state and state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) == "A":
             try:
-                return float(state.state)
+                amps = float(state.state)
+                if isfinite(amps) and amps >= 0:
+                    return amps
             except ValueError:
                 pass
         return None
@@ -257,6 +261,10 @@ class FabiaDecisionSensor(SensorEntity):
             "predicted_finish": plan.predicted_finish.isoformat() if plan.predicted_finish else None,
             "next_start": first.start.isoformat() if first else None,
             "energy_needed_kwh": plan.energy_needed_kwh,
+            "planned_grid_kwh": sum(
+                (slot.end - slot.start) / timedelta(hours=1) * self._departure_timing.conservative_kw
+                for slot in plan.windows
+            ) if plan.windows else None,
             "deadline_infeasible": plan.deadline_infeasible,
             "price_coverage_complete": plan.price_coverage_complete,
             "estimated_grid_cost_dkk": plan.estimated_grid_cost_dkk,
@@ -277,6 +285,9 @@ class FabiaDecisionSensor(SensorEntity):
         try:
             battery = float(self._read_state(self._battery))
         except (ValueError, TypeError):
+            battery = None
+
+        if battery is not None and not 0 <= battery <= 100:
             battery = None
 
         binary = {STATE_ON: True, STATE_OFF: False}
@@ -333,9 +344,10 @@ class FabiaDecisionSensor(SensorEntity):
         else:
             self._clear_pause_warning()
         action = selected.action
-        if self._current_caps is not None:
+        current_inputs = self._read_current(now) if self._current_caps is not None else None
+        if current_inputs is not None:
             current = decide_current(
-                selected, self._read_current(now), self._current_caps,
+                selected, current_inputs, self._current_caps,
                 now=now.timestamp(), previous=self._previous_current,
             )
             self._previous_current = current
@@ -346,10 +358,23 @@ class FabiaDecisionSensor(SensorEntity):
         self._attr_native_value = f"would_{action}"
         self._attr_extra_state_attributes = {
             "mode": "shadow",
+            "can_send_commands": False,
+            "minimum_charge_reserve_percent": self._policy.minimum_charge_reserve,
+            "routine_charge_target_percent": 80,
             "manual_override": manual_override.value,
             "hypothetical": selected.hypothetical,
             "reason": selected.reason,
             "target_percent": selected.target_percent,
+            "battery_percent": observations.battery_percent,
+            "at_home": observations.at_home,
+            "plugged_in": observations.plugged_in,
+            "grid_power_w": observations.grid_power_w,
+            "charger_power_w": observations.charger_power_w,
+            "house_phase_a": current_inputs.house_phase_a if current_inputs else None,
+            "stale_meter_inputs": [
+                entity_id for entity_id in (*self._power_inputs, *self._current_inputs)
+                if entity_id in self._input_states and self._fresh_state(entity_id, now) is None
+            ],
             **departure_attributes,
         }
         if solar_enabled:
@@ -373,6 +398,7 @@ class FabiaDecisionSensor(SensorEntity):
                     for window in plan.windows
                 ],
                 "estimated_energy_needed_kwh": plan.estimated_energy_needed_kwh,
+                "planned_grid_kwh": sum(window.energy_kwh for window in plan.windows) if plan.windows else None,
                 "estimated_priced_windows_cost_dkk": plan.estimated_priced_windows_cost_dkk,
                 "price_coverage_complete": plan.price_coverage_complete,
                 "next_start": first.start.isoformat() if first else None,
