@@ -393,8 +393,8 @@ class FabiaDecisionSensor(SensorEntity):
         if eligible and writer.pending == ("start", True):
             eligible = target == plan.target_percent and limit == current.requested_current_a
         if eligible and running and limit > current.requested_current_a and writer.pending:
-            # A pending action must not prevent a newly required reduction.
-            eligible = writer.pending == ("set_current", current.requested_current_a)
+            # Wait only for a matching reduction, and only until readback is due.
+            eligible = writer.can_wait_for_reduction(now, current.requested_current_a)
         command = writer.command(
             now, eligible=eligible, plugged_in=observations.plugged_in, running=running,
             target=target, limit=limit, desired_target=plan.target_percent,

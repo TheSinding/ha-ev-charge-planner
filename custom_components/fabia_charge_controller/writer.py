@@ -10,6 +10,7 @@ from homeassistant.core import valid_entity_id
 _LOGGER = logging.getLogger(__name__)
 ACTIONS = ("set_target", "set_current", "start", "stop")
 COMMAND_TIMEOUT = 10
+REDUCTION_READBACK_TIMEOUT = timedelta(seconds=30)
 
 
 class ActiveWriter:
@@ -36,6 +37,7 @@ class ActiveWriter:
         self.services = {action: config[action] for action in ACTIONS}
         self.task = None
         self.pending = None
+        self.pending_since = None
         self.stop_requested_at = None
         self.stop_sample = None
         self.was_running = False
@@ -66,6 +68,15 @@ class ActiveWriter:
                 self.pending = None
             self.last_confirmed_action = "stop"
             self.command_error = None
+
+    def can_wait_for_reduction(self, now, desired_limit):
+        if self.pending != ("set_current", desired_limit):
+            return False
+        if now - self.pending_since >= REDUCTION_READBACK_TIMEOUT:
+            if self.command_error is None:
+                self.command_error = "set_current: reduction readback timed out"
+            return False
+        return True
 
     def command(self, now, *, eligible, plugged_in, running, target, limit, desired_target,
                 desired_limit, drawing):
@@ -99,6 +110,7 @@ class ActiveWriter:
             self.stop_sample = session_sample
         else:
             self.pending = command
+            self.pending_since = now
         field = {"set_target": "target_percent", "set_current": "current_a"}.get(action)
         data = {field: value} if field else {}
         try:

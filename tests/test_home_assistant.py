@@ -139,6 +139,60 @@ async def test_writer_stops_if_an_unconfirmed_limit_no_longer_protects_headroom(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(("observed_limit", "elapsed"), [(16, 45), (12, 30)])
+async def test_writer_stops_on_reduction_readback_timeout_with_fresh_overload(
+    hass, freezer, observed_limit, elapsed,
+):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    calls = await install_writer_smoke(hass, charging=True)
+    assert calls == [("set_current", {"current_a": 9})]
+
+    now = start + timedelta(seconds=15)
+    freezer.move_to(now)
+    hass.states.async_set(HOUSE_PHASES[1], "31", AMPS)
+    hass.states.async_set(CURRENT, str(observed_limit), {**AMPS, "phase_draw_a": [None, 12, None]})
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 9})]
+
+    now = start + timedelta(seconds=elapsed)
+    freezer.move_to(now)
+    async_fire_time_changed(hass, now)
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 9}), ("stop", {})]
+    decision = hass.states.get(DECISION)
+    assert decision.state == "pause"
+    assert decision.attributes["last_applied_limit_a"] == observed_limit
+    assert decision.attributes["last_confirmed_action"] is None
+    assert decision.attributes["command_error"] == "set_current: reduction readback timed out"
+    assert decision.attributes["charge_kind"] is None
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_keeps_charging_after_reduction_is_confirmed_before_deadline(hass, freezer):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    calls = await install_writer_smoke(hass, charging=True)
+    assert calls == [("set_current", {"current_a": 9})]
+
+    freezer.move_to(start + timedelta(seconds=15))
+    hass.states.async_set(HOUSE_PHASES[1], "28", AMPS)
+    hass.states.async_set(CURRENT, "9", {**AMPS, "phase_draw_a": [None, 9, None]})
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+
+    now = start + timedelta(seconds=45)
+    freezer.move_to(now)
+    async_fire_time_changed(hass, now)
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 9})]
+    decision = hass.states.get(DECISION)
+    assert decision.state == "charge_now"
+    assert decision.attributes["last_confirmed_action"] == "set_current"
+    assert decision.attributes["command_error"] is None
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 async def test_writer_stops_when_running_telemetry_expires_and_keeps_last_applied_limit(hass, freezer):
     start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
     freezer.move_to(start)
