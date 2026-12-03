@@ -48,7 +48,8 @@ async def test_dashboard_explains_a_shadow_wait_without_actuating(hass):
         decision = await render_dashboard_card(hass, "Decision now")
         assert "SHADOW — hypothetical recommendations" in decision
         assert "Charger commands: disabled" in decision
-        assert "No routine grid price ceiling is set." in decision
+        assert "**Would wait** — No routine grid price ceiling is set." in decision
+        assert "Charging policy:" not in decision
         assert "Automatic" in decision and "45%" in decision and "80%" in decision
         call.assert_not_called()
 
@@ -463,6 +464,7 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
     hass.states.async_set(CURRENT, "16", {**amps, "phase_draw_a": [None, 12, 12]})
     hass.states.async_set(GRID, "-0.3", {"unit_of_measurement": "kW"})
     hass.states.async_set(CHARGER, "2800", {"unit_of_measurement": "W"})
+    user_call = hass.services.async_call
 
     with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
         form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
@@ -494,6 +496,9 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
         assert decision.attributes["requested_current_a"] == 9
         assert decision.attributes["applied_current_a"] == 16
         assert decision.attributes["current_binding_constraint"] == "house_phase_l2"
+        card = await render_dashboard_card(hass, "Decision now")
+        assert "**Would charge now** — Battery is below the Minimum Charge Reserve." in card
+        assert "Charging policy:" not in card
         safety = await render_dashboard_card(hass, "Current and safety")
         for reading in (
             "At home: Yes", "Plugged in: Yes", "Battery: 44", "Charger power: 2800 W",
@@ -512,6 +517,9 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
         assert decision.attributes["requested_current_a"] == 0
         assert decision.attributes["applied_current_a"] == 16
         assert decision.attributes["current_binding_constraint"] == "house_phase_l2"
+        card = await render_dashboard_card(hass, "Decision now")
+        assert "**Would pause** — House phase L2 limits safe charging current." in card
+        assert "Charging policy: Battery is below the Minimum Charge Reserve." in card
 
         now = start + timedelta(seconds=61)
         freezer.move_to(now)
@@ -521,7 +529,20 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
         assert decision.state == "would_pause"
         assert decision.attributes["applied_current_a"] is None
         assert decision.attributes["current_binding_constraint"] == "unverified_current"
+        card = await render_dashboard_card(hass, "Decision now")
+        assert "**Would pause** — Current telemetry is unverified." in card
+        assert "Charging policy: Battery is below the Minimum Charge Reserve." in card
         safety = await render_dashboard_card(hass, "Current and safety")
         assert "Applied current: Unavailable" in safety
         assert f"Stale meter inputs: {GRID}" in safety and HOUSE_PHASES[1] in safety
+
+        # Only restore charger power, so policy can see charging but amps remain stale.
+        hass.states.async_set(CHARGER, "2800", {"unit_of_measurement": "W"})
+        await user_call("select", "select_option", {"entity_id": MANUAL_OVERRIDE, "option": "Pause"},
+                        blocking=True)
+        await hass.async_block_till_done()
+        card = await render_dashboard_card(hass, "Decision now")
+        assert "**Would pause** — Manual Override: Pause." in card
+        assert "Current telemetry is unverified." not in card
+        assert "Charging policy:" not in card
         call.assert_not_called()

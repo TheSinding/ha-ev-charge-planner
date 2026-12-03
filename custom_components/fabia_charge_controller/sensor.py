@@ -47,6 +47,15 @@ PAUSE_WARNING = "fabia_pause_deadline_infeasible"
 METER_MAX_AGE = timedelta(seconds=60)
 SCAN_INTERVAL = timedelta(minutes=15)
 
+SAFETY_PAUSE_REASONS = {
+    "unverified_current": "Current telemetry is unverified.",
+    "unverified_solar_surplus": "Solar Surplus is unverified.",
+    "solar_surplus": "Solar Surplus cannot support the 6 A minimum.",
+    "recovery_headroom": "House phase current is too high to resume charging.",
+    "equipment_cap": "The equipment cap is below the 6 A minimum.",
+    "vehicle_cap": "The vehicle cap is below the 6 A minimum.",
+}
+
 
 async def async_setup_entry(hass, entry, async_add_entities):
     """Add the shadow decision and grid price sensors."""
@@ -344,6 +353,7 @@ class FabiaDecisionSensor(SensorEntity):
         else:
             self._clear_pause_warning()
         action = selected.action
+        safety_pause_reason = None
         current_inputs = self._read_current(now) if self._current_caps is not None else None
         if current_inputs is not None:
             current = decide_current(
@@ -352,6 +362,15 @@ class FabiaDecisionSensor(SensorEntity):
             )
             self._previous_current = current
             action = current.action
+            if action == "pause" and selected.action != "pause":
+                constraint = current.binding_constraint
+                if constraint.startswith("house_phase_l"):
+                    phase = constraint.removeprefix("house_phase_").upper()
+                    safety_pause_reason = f"House phase {phase} limits safe charging current."
+                else:
+                    safety_pause_reason = SAFETY_PAUSE_REASONS.get(
+                        constraint, f"Safety constraint: {constraint.replace('_', ' ')}."
+                    )
             if selected.action == "charge_solar" and action == "pause":
                 self._previous = None  # Requalify Solar Surplus before another start.
 
@@ -364,6 +383,7 @@ class FabiaDecisionSensor(SensorEntity):
             "manual_override": manual_override.value,
             "hypothetical": selected.hypothetical,
             "reason": selected.reason,
+            "safety_pause_reason": safety_pause_reason,
             "target_percent": selected.target_percent,
             "battery_percent": observations.battery_percent,
             "at_home": observations.at_home,

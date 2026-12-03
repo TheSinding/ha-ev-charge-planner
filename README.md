@@ -83,7 +83,7 @@ Use `select.fabia_manual_override` to choose **Automatic**, **Charge now**, or *
 
 For the shadow pilot:
 
-1. In **Decision now**, read the hypothetical recommendation and its reason (for example, waiting for Solar Surplus or a priced grid window).
+1. In **Decision now**, read the hypothetical recommendation and its reason (for example, waiting for Solar Surplus or a priced grid window). If current safety changes a charge recommendation to a pause, the card explains the safety pause first and shows the original charging-policy reason separately.
 2. In **Upcoming plan**, compare the Full by **latest safe start** with the selected windows and check for deadline risk and unknown prices. Times use HA's local timezone. Compare observed battery progress and the instantaneous solar-covered power estimate with planned grid energy; the estimate does not accumulate solar kWh.
 3. In **Current and safety**, compare requested and observed applied current and read the binding constraint (for example, `house phase l2`). Check the meter freshness before drawing conclusions. Heartbeat, watchdog and command confirmation are not applicable in shadow.
 

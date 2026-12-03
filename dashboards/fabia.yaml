@@ -22,8 +22,13 @@ views:
 
           Charger commands: {{ 'enabled' if writes is sameas true else 'disabled' if writes is sameas false else 'unavailable' }}
 
-          **{{ states(decision) | replace('_', ' ') | capitalize }}** — {{ state_attr(decision, 'reason') or 'No explanation available' }}
+          {% set policy_reason = state_attr(decision, 'reason') %}
+          {% set safety_pause_reason = state_attr(decision, 'safety_pause_reason') %}
+          **{{ states(decision) | replace('_', ' ') | capitalize }}** — {{ safety_pause_reason or policy_reason or 'No explanation available' }}
 
+          {% if safety_pause_reason and policy_reason %}
+          - Charging policy: {{ policy_reason }}
+          {% endif %}
           - Manual Override: {{ state_attr(decision, 'manual_override') or 'Unavailable' }}
           - Minimum Charge Reserve: {{ state_attr(decision, 'minimum_charge_reserve_percent') }}%
           - Routine Charge Target: {{ state_attr(decision, 'routine_charge_target_percent') }}%
