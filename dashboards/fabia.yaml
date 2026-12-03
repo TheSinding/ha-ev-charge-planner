@@ -1,0 +1,158 @@
+title: Fabia Charge Controller
+views:
+  - title: Fabia
+    path: fabia
+    cards:
+      - type: markdown
+        title: Decision now
+        content: |
+          {% set decision = 'sensor.fabia_charge_decision' %}
+          {% set mode = state_attr(decision, 'mode') %}
+          {% set writes = state_attr(decision, 'can_send_commands') %}
+          {% if not has_value(decision) %}
+          **Fabia decision unavailable.**
+          {% else %}
+          {% if mode == 'shadow' %}
+          **SHADOW — hypothetical recommendations**
+          {% elif mode == 'active' %}
+          **ACTIVE**
+          {% else %}
+          **Controller mode unavailable**
+          {% endif %}
+
+          Charger commands: {{ 'enabled' if writes is sameas true else 'disabled' if writes is sameas false else 'unavailable' }}
+
+          {% set policy_reason = state_attr(decision, 'reason') %}
+          {% set safety_pause_reason = state_attr(decision, 'safety_pause_reason') %}
+          **{{ states(decision) | replace('_', ' ') | capitalize }}** — {{ safety_pause_reason or policy_reason or 'No explanation available' }}
+
+          {% if safety_pause_reason and policy_reason %}
+          - Charging policy: {{ policy_reason }}
+          {% endif %}
+          - Manual Override: {{ state_attr(decision, 'manual_override') or 'Unavailable' }}
+          - Minimum Charge Reserve: {{ state_attr(decision, 'minimum_charge_reserve_percent') }}%
+          - Routine Charge Target: {{ state_attr(decision, 'routine_charge_target_percent') }}%
+          - Current target: {{ state_attr(decision, 'target_percent') }}%
+          - Next Full by: {{ (as_datetime(state_attr(decision, 'departure_deadline')) | as_local).strftime('%Y-%m-%d %H:%M %Z') if state_attr(decision, 'departure_deadline') else 'No active request' }}
+          {% endif %}
+      - type: entities
+        title: Planning controls
+        show_header_toggle: false
+        entities:
+          - entity: select.fabia_manual_override
+          - entity: input_datetime.fabia_full_by
+            name: Full by (optional)
+          - type: weblink
+            name: Edit routine grid price ceiling in Fabia integration options
+            url: /config/integrations
+      - type: markdown
+        title: Upcoming plan
+        content: |
+          {% set decision = 'sensor.fabia_charge_decision' %}
+          {% macro local_time(value) -%}
+            {{ (as_datetime(value) | as_local).strftime('%Y-%m-%d %H:%M %Z') if value else 'Unavailable' }}
+          {%- endmacro %}
+          {% macro amount(value, unit, missing='Unavailable') -%}
+            {{ ('%.2f' | format(value)) ~ ' ' ~ unit if value is number else missing }}
+          {%- endmacro %}
+          {% if not has_value(decision) %}
+          **Fabia plan unavailable.**
+          {% else %}
+          {% if state_attr(decision, 'mode') == 'shadow' %}
+          **SHADOW — all windows and estimates are hypothetical.**
+          {% endif %}
+          {% set full_by = state_attr(decision, 'departure_deadline') %}
+          {% set windows = state_attr(decision, 'departure_windows' if full_by else 'windows') or [] %}
+          {% set covered = state_attr(decision, 'price_coverage_complete') %}
+          {% set cost = state_attr(decision, 'estimated_grid_cost_dkk' if full_by else 'estimated_priced_windows_cost_dkk') %}
+          {% set remaining = state_attr(decision, 'energy_needed_kwh' if full_by else 'estimated_energy_needed_kwh') %}
+          {% set grid = state_attr(decision, 'grid_power_w') %}
+          {% set charger = state_attr(decision, 'charger_power_w') %}
+          {% set connected = state_attr(decision, 'at_home') and state_attr(decision, 'plugged_in') %}
+          {% set solar_draw = [0, charger - [0, grid] | max] | max if connected and grid is number and charger is number and charger >= 0 else none %}
+          **Measured progress**
+
+          - Observed battery: {{ amount(state_attr(decision, 'battery_percent'), '%') }}
+          - Solar-covered charger power: {{ amount(solar_draw, 'W') }} (instantaneous estimate from grid and charger meters, not accumulated solar kWh)
+
+          **Grid plan**
+
+          - Remaining wall energy: {{ amount(remaining if remaining is not none else state_attr(decision, 'remaining_wall_kwh'), 'kWh') }}
+          - Estimated next start: {{ local_time(state_attr(decision, 'next_start')) }}
+          - Estimated finish: {{ local_time(state_attr(decision, 'predicted_finish')) }}
+          - Planned grid energy: {{ amount(state_attr(decision, 'planned_grid_kwh'), 'kWh', 'No selected windows') }}
+          - Estimated grid cost: {{ amount(cost, 'DKK', 'Unknown') }}{{ ' (priced windows only)' if cost is number and not full_by else '' }}
+          - {{ 'Price coverage complete' if covered is sameas true else 'Incomplete price coverage' if covered is sameas false else 'Plan price coverage unavailable' }}
+          {% if full_by %}
+          {% set risk = state_attr(decision, 'deadline_infeasible') %}
+          - Latest safe start: {{ local_time(state_attr(decision, 'latest_safe_start')) }}
+          - {{ '**Departure at risk — estimated infeasible**' if risk is sameas true else 'Departure not estimated infeasible (no guarantee)' if risk is sameas false else 'Departure risk unknown' }}
+          {% endif %}
+
+          **Selected grid windows**
+          {% for window in windows %}
+          - {{ local_time(window.start) }} → {{ local_time(window.end) }}: {{ amount(window.price_dkk_per_kwh, 'DKK/kWh', 'Unknown price') }}
+          {% else %}
+          No selected grid windows.
+          {% endfor %}
+          {% endif %}
+
+          **Unavailable price intervals (published price horizon)**
+          {% if has_value('sensor.fabia_grid_prices') %}
+          {% for gap in state_attr('sensor.fabia_grid_prices', 'gaps') or [] %}
+          - {{ local_time(gap.start) }} → {{ local_time(gap.end) }}
+          {% else %}
+          No price gaps in the published horizon.
+          {% endfor %}
+          {% else %}
+          Grid price data unavailable.
+          {% endif %}
+      - type: markdown
+        title: Current and safety
+        content: |
+          {% set decision = 'sensor.fabia_charge_decision' %}
+          {% macro reading(value, unit) -%}
+            {{ ('%g' | format(value)) ~ unit if value is number else 'Unavailable' }}
+          {%- endmacro %}
+          {% macro connected(value) -%}
+            {{ 'Yes' if value is sameas true else 'No' if value is sameas false else 'Unverified' }}
+          {%- endmacro %}
+          {% if not has_value(decision) %}
+          **Fabia telemetry unavailable.**
+          {% else %}
+          {% set shadow = state_attr(decision, 'mode') == 'shadow' %}
+          {% set fallback = 'Not applicable in shadow' if shadow else 'Unavailable' %}
+          {% set phases = state_attr(decision, 'house_phase_a') or [none, none, none] %}
+          {% set stale = state_attr(decision, 'stale_meter_inputs') or [] %}
+          {% if shadow %}
+          **SHADOW — requested current is hypothetical; applied current is observed.**
+          {% endif %}
+          - At home: {{ connected(state_attr(decision, 'at_home')) }}
+          - Plugged in: {{ connected(state_attr(decision, 'plugged_in')) }}
+          - Battery: {{ reading(state_attr(decision, 'battery_percent'), '%') }}
+          - Charger power: {{ reading(state_attr(decision, 'charger_power_w'), ' W') }}
+          - Signed grid power: {{ reading(state_attr(decision, 'grid_power_w'), ' W') }} (− export, + import)
+          - Solar Surplus: {{ reading(state_attr(decision, 'solar_surplus_w'), ' W') }}
+          {% for value in phases %}
+          - House L{{ loop.index }}: {{ reading(value, ' A') }}
+          {% endfor %}
+          - Requested current: {{ reading(state_attr(decision, 'requested_current_a'), ' A') }}
+          - Applied current: {{ reading(state_attr(decision, 'applied_current_a'), ' A') }}
+          - Binding constraint: {{ (state_attr(decision, 'current_binding_constraint') or 'Unavailable') | replace('_', ' ') }}
+          - Stale meter inputs: {{ stale | join(', ') if stale else 'None reported; unverified readings are marked unavailable' }}
+          - Heartbeat: {{ state_attr(decision, 'heartbeat') or fallback }}
+          - Watchdog: {{ state_attr(decision, 'watchdog_state') or fallback }}
+          - Last confirmed action or stop reason: {{ state_attr(decision, 'last_confirmed_action') or fallback }}
+          {% endif %}
+      - type: history-graph
+        title: Recommendation and override history
+        hours_to_show: 24
+        entities:
+          - sensor.fabia_charge_decision
+          - select.fabia_manual_override
+      - type: logbook
+        title: Decision transitions
+        hours_to_show: 24
+        entities:
+          - sensor.fabia_charge_decision
+          - select.fabia_manual_override

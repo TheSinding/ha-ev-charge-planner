@@ -1,11 +1,14 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import ServiceRegistry
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
+from homeassistant.util.yaml import load_yaml
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
@@ -20,6 +23,35 @@ CHARGER = "sensor.simulated_fabia_charger_power"
 MANUAL_OVERRIDE = "select.fabia_manual_override"
 HOUSE_PHASES = [f"sensor.simulated_house_l{phase}" for phase in (1, 2, 3)]
 CURRENT = "sensor.simulated_fabia_current"
+DASHBOARD = Path(__file__).resolve().parents[1] / "dashboards/fabia.yaml"
+
+
+async def render_dashboard_card(hass, title):
+    dashboard = await hass.async_add_executor_job(load_yaml, str(DASHBOARD))
+    card, = (card for card in dashboard["views"][0]["cards"] if card.get("title") == title)
+    return Template(card["content"], hass).async_render(parse_result=False)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_dashboard_explains_a_shadow_wait_without_actuating(hass):
+    hass.states.async_set(BATTERY, "65")
+    hass.states.async_set(LOCATION, "home")
+    hass.states.async_set(PLUG, "on")
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
+        form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+        installed = await hass.config_entries.flow.async_configure(form["flow_id"], {
+            "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
+        })
+        assert installed["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+
+        decision = await render_dashboard_card(hass, "Decision now")
+        assert "SHADOW — hypothetical recommendations" in decision
+        assert "Charger commands: disabled" in decision
+        assert "**Would wait** — No routine grid price ceiling is set." in decision
+        assert "Charging policy:" not in decision
+        assert "Automatic" in decision and "45%" in decision and "80%" in decision
+        call.assert_not_called()
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -250,6 +282,7 @@ async def test_shadow_solar_replans_from_fresh_meter_and_battery_reports(hass, f
 
 @pytest.mark.usefixtures("enable_custom_integrations")
 async def test_shadow_full_by_starts_at_latest_safe_start_then_expires(hass, freezer):
+    await hass.config.async_set_time_zone("Europe/Copenhagen")
     start = datetime(2026, 12, 3, 8, tzinfo=timezone.utc)
     freezer.move_to(start)
     hass.states.async_set(BATTERY, "80")
@@ -287,6 +320,14 @@ async def test_shadow_full_by_starts_at_latest_safe_start_then_expires(hass, fre
         assert decision.attributes["latest_safe_start"] == "2026-12-03T08:30:00+00:00"
         assert decision.attributes["predicted_finish"] == "2026-12-03T11:00:00+00:00"
         assert decision.attributes["estimated_grid_cost_dkk"] is None
+        plan = await render_dashboard_card(hass, "Upcoming plan")
+        assert "Latest safe start: 2026-12-03 09:30 CET" in plan
+        assert "Estimated next start: 2026-12-03 09:30 CET" in plan
+        assert "Estimated finish: 2026-12-03 12:00 CET" in plan
+        assert "Planned grid energy: 10.00 kWh" in plan
+        assert "Estimated grid cost: Unknown" in plan
+        assert "Unknown price" in plan and "Incomplete price coverage" in plan
+        assert "Unavailable price intervals" in plan
 
         for time, action, infeasible in (
             (start + timedelta(minutes=30), "would_charge_now", False),
@@ -299,6 +340,8 @@ async def test_shadow_full_by_starts_at_latest_safe_start_then_expires(hass, fre
             decision = hass.states.get(DECISION)
             assert decision.state == action
             assert decision.attributes.get("deadline_infeasible") is infeasible
+            if infeasible:
+                assert "Departure at risk" in await render_dashboard_card(hass, "Upcoming plan")
         assert "departure_deadline" not in hass.states.get(DECISION).attributes
         integration_call.assert_not_called()
 
@@ -394,10 +437,17 @@ async def test_shadow_full_by_uses_measured_solar_above_the_routine_target(hass,
     await hass.async_block_till_done()
     assert hass.states.get(DECISION).state == "would_continue_solar"
     assert hass.states.get(DECISION).attributes["target_percent"] == 100
+    upcoming = await render_dashboard_card(hass, "Upcoming plan")
+    assert "Observed battery: 90.00 %" in upcoming
+    assert "Solar-covered charger power: 1800.00 W" in upcoming
+    assert "Planned grid energy: 5.00 kWh" in upcoming
 
     hass.states.async_set(BATTERY, "95")
     await hass.async_block_till_done()
     assert hass.states.get(DECISION).attributes["energy_needed_kwh"] == 2.5
+    upcoming = await render_dashboard_card(hass, "Upcoming plan")
+    assert "Observed battery: 95.00 %" in upcoming
+    assert "Planned grid energy: 2.50 kWh" in upcoming
     assert hass.states.get(DECISION).attributes["latest_safe_start"] == "2026-12-03T10:00:00+00:00"
 
 
@@ -412,6 +462,9 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
     for sensor, current in zip(HOUSE_PHASES, (12, 31, 25), strict=True):
         hass.states.async_set(sensor, str(current), amps)
     hass.states.async_set(CURRENT, "16", {**amps, "phase_draw_a": [None, 12, 12]})
+    hass.states.async_set(GRID, "-0.3", {"unit_of_measurement": "kW"})
+    hass.states.async_set(CHARGER, "2800", {"unit_of_measurement": "W"})
+    user_call = hass.services.async_call
 
     with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
         form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
@@ -421,6 +474,10 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
                 "battery": BATTERY,
                 "at_home": LOCATION,
                 "plugged_in": PLUG,
+                "grid_power": GRID,
+                "charger_power": CHARGER,
+                "minimum_surplus_w": 1400,
+                "wall_kwh_per_percent": 0.5,
                 "house_current_l1": HOUSE_PHASES[0],
                 "house_current_l2": HOUSE_PHASES[1],
                 "house_current_l3": HOUSE_PHASES[2],
@@ -439,6 +496,19 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
         assert decision.attributes["requested_current_a"] == 9
         assert decision.attributes["applied_current_a"] == 16
         assert decision.attributes["current_binding_constraint"] == "house_phase_l2"
+        card = await render_dashboard_card(hass, "Decision now")
+        assert "**Would charge now** — Battery is below the Minimum Charge Reserve." in card
+        assert "Charging policy:" not in card
+        safety = await render_dashboard_card(hass, "Current and safety")
+        for reading in (
+            "At home: Yes", "Plugged in: Yes", "Battery: 44", "Charger power: 2800 W",
+            "Signed grid power: -300 W", "Solar Surplus: 3100 W", "House L1: 12 A",
+            "House L2: 31 A", "House L3: 25 A", "Requested current: 9 A",
+            "Applied current: 16 A", "Binding constraint: house phase l2",
+            "Heartbeat: Not applicable in shadow", "Watchdog: Not applicable in shadow",
+            "Last confirmed action or stop reason: Not applicable in shadow",
+        ):
+            assert reading in safety
 
         hass.states.async_set(HOUSE_PHASES[1], "35", amps)
         await hass.async_block_till_done()
@@ -447,6 +517,9 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
         assert decision.attributes["requested_current_a"] == 0
         assert decision.attributes["applied_current_a"] == 16
         assert decision.attributes["current_binding_constraint"] == "house_phase_l2"
+        card = await render_dashboard_card(hass, "Decision now")
+        assert "**Would pause** — House phase L2 limits safe charging current." in card
+        assert "Charging policy: Battery is below the Minimum Charge Reserve." in card
 
         now = start + timedelta(seconds=61)
         freezer.move_to(now)
@@ -456,4 +529,20 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
         assert decision.state == "would_pause"
         assert decision.attributes["applied_current_a"] is None
         assert decision.attributes["current_binding_constraint"] == "unverified_current"
+        card = await render_dashboard_card(hass, "Decision now")
+        assert "**Would pause** — Current telemetry is unverified." in card
+        assert "Charging policy: Battery is below the Minimum Charge Reserve." in card
+        safety = await render_dashboard_card(hass, "Current and safety")
+        assert "Applied current: Unavailable" in safety
+        assert f"Stale meter inputs: {GRID}" in safety and HOUSE_PHASES[1] in safety
+
+        # Only restore charger power, so policy can see charging but amps remain stale.
+        hass.states.async_set(CHARGER, "2800", {"unit_of_measurement": "W"})
+        await user_call("select", "select_option", {"entity_id": MANUAL_OVERRIDE, "option": "Pause"},
+                        blocking=True)
+        await hass.async_block_till_done()
+        card = await render_dashboard_card(hass, "Decision now")
+        assert "**Would pause** — Manual Override: Pause." in card
+        assert "Current telemetry is unverified." not in card
+        assert "Charging policy:" not in card
         call.assert_not_called()
