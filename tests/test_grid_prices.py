@@ -4,6 +4,7 @@ import pytest
 from homeassistant.components.nordpool.services import SERVICE_GET_PRICES_SCHEMA
 from homeassistant.core import ServiceRegistry, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.fabia_charge_controller import DOMAIN
@@ -39,7 +40,7 @@ def variable_rates(**overrides):
     }
 
 
-async def install(hass, published):
+async def install(hass, published, *, options=None):
     nord_pool = MockConfigEntry(domain="nordpool")
     nord_pool.add_to_hass(hass)
     charge_controller = MockConfigEntry(
@@ -49,6 +50,7 @@ async def install(hass, published):
             "at_home": "binary_sensor.home",
             "plugged_in": "binary_sensor.plug",
         },
+        options=options,
     )
     charge_controller.add_to_hass(hass)
 
@@ -266,3 +268,34 @@ async def test_ambiguous_published_intervals_do_not_count_as_known_coverage(
 
     assert state.state == "0"
     assert state.attributes["gaps"] == [state.attributes["coverage_window"]]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_shadow_full_by_uses_published_grid_slots_without_charger_calls(hass, freezer):
+    freezer.move_to("2026-12-03T08:00:00Z")
+    hass.states.async_set("sensor.battery", "90")
+    hass.states.async_set("binary_sensor.home", "on")
+    hass.states.async_set("binary_sensor.plug", "on")
+    hass.states.async_set(FLOW, "cached", {"records": [flow_record(Price10=0.2, Price11=0.2)]})
+    hass.states.async_set(RATES, "verified", {"records": [variable_rates()]})
+    assert await async_setup_component(hass, "input_datetime", {"input_datetime": {
+        "fabia_full_by": {"has_date": True, "has_time": True, "initial": "2026-12-03T10:30:00+00:00"},
+    }})
+    await install(hass, {
+        "2026-12-03": [
+            spot("2026-12-03T08:00:00Z", "2026-12-03T09:00:00Z", 1500),
+            spot("2026-12-03T09:00:00Z", "2026-12-03T10:00:00Z", -1000),
+        ],
+    }, options={
+        "departure_wall_kwh_per_percent": 0.5,
+        "departure_conservative_kw": 5,
+        "departure_finish_allowance_minutes": 30,
+    })
+    decision = hass.states.get("sensor.fabia_charge_decision")
+    assert decision.state == "would_wait"
+    assert decision.attributes["departure_windows"] == [{
+        "start": "2026-12-03T09:00:00+00:00", "end": "2026-12-03T10:00:00+00:00",
+        "price_dkk_per_kwh": -0.625,
+    }]
+    assert decision.attributes["estimated_grid_cost_dkk"] == -3.125
+    assert decision.attributes["price_coverage_complete"] is True
