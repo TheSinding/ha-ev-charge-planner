@@ -4,8 +4,8 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The Home Assistant integration reads Fabia’s battery, at-home, and plugged-in state and exposes a proposed action and reason. The decision module is testable without HA.
-- [ ] At 44%, when home and plugged in, the recommendation is to charge now to restore the 45% reserve. Away, unplugged, or unverified connection/location does not recommend a start.
-- [ ] Every recommendation is marked hypothetical; an HA smoke test verifies that shadow mode calls no charger actuator and leaves existing automations untouched.
+- [x] The Home Assistant integration reads Fabia’s battery, at-home, and plugged-in state and exposes a proposed action and reason. The decision module is testable without HA.
+- [x] At 44%, when home and plugged in, the recommendation is to charge now to restore the 45% reserve. Away, unplugged, or unverified connection/location does not recommend a start.
+- [x] Every recommendation is marked hypothetical; an HA smoke test verifies that shadow mode calls no charger actuator and leaves existing automations untouched.

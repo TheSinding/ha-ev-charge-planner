@@ -1,0 +1,10 @@
+{
+  "domain": "fabia_charge_controller",
+  "name": "Fabia Charge Controller",
+  "codeowners": ["@TheSinding"],
+  "config_flow": true,
+  "documentation": "https://github.com/TheSinding/charge-controller#readme",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "version": "0.1.0"
+}
