@@ -22,7 +22,7 @@ class DepartureTiming:
     finish_allowance: timedelta
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class DeparturePlan(Plan):
     windows: tuple[GridPriceSlot, ...]
     energy_needed_kwh: float | None
@@ -64,8 +64,12 @@ def plan_departure(
     battery = observations.battery_percent
     reserve = plan_reserve(observations, ReservePolicy())
     if battery is None or not 0 <= battery <= 100:
-        return DeparturePlan("wait", reserve.reason, request.target_percent, (),
-                             None, None, None, None, False, None)
+        return DeparturePlan(
+            "wait", reserve.reason, request.target_percent,
+            windows=(), energy_needed_kwh=None, latest_safe_start=None,
+            predicted_finish=None, estimated_grid_cost_dkk=None,
+            price_coverage_complete=False, deadline_infeasible=None,
+        )
     energy = max(0, request.target_percent - battery) * timing.wall_kwh_per_percent
     duration = timedelta(hours=energy / timing.conservative_kw)
     if energy and not duration:
@@ -77,13 +81,17 @@ def plan_departure(
         reason = reserve.reason if blocked else "Required Full Departure target is met."
         if infeasible:
             reason = f"Required Full Departure is infeasible. {reason}"
-        return DeparturePlan("wait", reason, request.target_percent, (), energy,
-                             latest if energy else None, None if energy else now,
-                             None if energy else 0, not energy, infeasible)
+        return DeparturePlan(
+            "wait", reason, request.target_percent,
+            windows=(), energy_needed_kwh=energy, latest_safe_start=latest if energy else None,
+            predicted_finish=None if energy else now, estimated_grid_cost_dkk=None if energy else 0,
+            price_coverage_complete=not energy, deadline_infeasible=infeasible,
+        )
+    horizon_end = max(cutoff, now + duration)
     known = []
     for slot in slots:
         start = max(now, slot.start.astimezone(UTC))
-        end = min(cutoff, slot.end.astimezone(UTC))
+        end = min(horizon_end, slot.end.astimezone(UTC))
         price = slot.price_dkk_per_kwh
         if start < end and price is not None and isfinite(price):
             known.append(GridPriceSlot(start, end, price))
@@ -129,6 +137,6 @@ def plan_departure(
             (slot.end - slot.start) / timedelta(hours=1) * timing.conservative_kw * slot.price_dkk_per_kwh
             for slot in windows
         ),
-        price_coverage_complete=cutoff > now and covered >= cutoff - now,
+        price_coverage_complete=covered >= horizon_end - now,
         deadline_infeasible=infeasible,
     )

@@ -182,3 +182,94 @@ async def test_shadow_solar_replans_from_fresh_meter_and_battery_reports(hass, f
         assert decision.attributes["solar_surplus_w"] is None
         assert "unverified" in decision.attributes["reason"]
         call.assert_not_called()
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_shadow_full_by_starts_at_latest_safe_start_then_expires(hass, freezer):
+    start = datetime(2026, 12, 3, 8, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    hass.states.async_set(BATTERY, "80")
+    hass.states.async_set(LOCATION, "home")
+    hass.states.async_set(PLUG, "on")
+    assert await async_setup_component(hass, "input_datetime", {"input_datetime": {
+        "fabia_full_by": {"has_date": True, "has_time": True},
+    }})
+    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    installed = await hass.config_entries.flow.async_configure(
+        form["flow_id"], {"battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG}
+    )
+    await hass.async_block_till_done()
+
+    user_call = hass.services.async_call
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as integration_call:
+        options = await hass.config_entries.options.async_init(installed["result"].entry_id)
+        result = await hass.config_entries.options.async_configure(options["flow_id"], {
+            "departure_wall_kwh_per_percent": 0.5,
+            "departure_conservative_kw": 5,
+            "departure_finish_allowance_minutes": 30,
+        })
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+
+        deadline = start + timedelta(hours=3)
+        await user_call("input_datetime", "set_datetime", {
+            "entity_id": "input_datetime.fabia_full_by", "timestamp": deadline.timestamp(),
+        }, blocking=True)
+        await hass.async_block_till_done()
+        decision = hass.states.get(DECISION)
+        assert decision.state == "would_wait"
+        assert decision.attributes["target_percent"] == 100
+        assert decision.attributes["hypothetical"] is True
+        assert decision.attributes["latest_safe_start"] == "2026-12-03T08:30:00+00:00"
+        assert decision.attributes["predicted_finish"] == "2026-12-03T11:00:00+00:00"
+        assert decision.attributes["estimated_grid_cost_dkk"] is None
+
+        for time, action, infeasible in (
+            (start + timedelta(minutes=30), "would_charge_now", False),
+            (start + timedelta(minutes=31), "would_charge_now", True),
+            (deadline, "would_wait", None),
+        ):
+            freezer.move_to(time)
+            async_fire_time_changed(hass, time)
+            await hass.async_block_till_done()
+            decision = hass.states.get(DECISION)
+            assert decision.state == action
+            assert decision.attributes.get("deadline_infeasible") is infeasible
+        assert "departure_deadline" not in hass.states.get(DECISION).attributes
+        integration_call.assert_not_called()
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_shadow_full_by_uses_measured_solar_above_the_routine_target(hass, freezer):
+    start = datetime(2026, 12, 3, 8, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    for entity, state, attributes in (
+        (BATTERY, "90", {}), (LOCATION, "home", {}), (PLUG, "on", {}),
+        (GRID, "-300", {"unit_of_measurement": "W"}),
+        (CHARGER, "1800", {"unit_of_measurement": "W"}),
+    ):
+        hass.states.async_set(entity, state, attributes)
+    assert await async_setup_component(hass, "input_datetime", {"input_datetime": {
+        "fabia_full_by": {"has_date": True, "has_time": True, "initial": "2026-12-03T11:00:00+00:00"},
+    }})
+    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    installed = await hass.config_entries.flow.async_configure(form["flow_id"], {
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
+        "grid_power": GRID, "charger_power": CHARGER,
+        "minimum_surplus_w": 1400, "wall_kwh_per_percent": 0.5,
+    })
+    await hass.async_block_till_done()
+    options = await hass.config_entries.options.async_init(installed["result"].entry_id)
+    await hass.config_entries.options.async_configure(options["flow_id"], {
+        "departure_wall_kwh_per_percent": 0.5,
+        "departure_conservative_kw": 5,
+        "departure_finish_allowance_minutes": 30,
+    })
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).state == "would_continue_solar"
+    assert hass.states.get(DECISION).attributes["target_percent"] == 100
+
+    hass.states.async_set(BATTERY, "95")
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["energy_needed_kwh"] == 2.5
+    assert hass.states.get(DECISION).attributes["latest_safe_start"] == "2026-12-03T10:00:00+00:00"

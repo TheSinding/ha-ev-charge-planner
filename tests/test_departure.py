@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -66,6 +67,16 @@ def test_infeasible_departure_recommends_charging_as_soon_as_eligible(home, plug
     assert "infeasible" in plan.reason
 
 
+def test_late_finish_still_estimates_cost_when_the_actual_windows_are_priced():
+    plan = plan_departure(
+        Observations(80, True, True), DepartureRequest(100, at(1)), TIMING, NOW,
+        [GridPriceSlot(at(0), at(2), 3)],
+    )
+    assert plan.action == "charge_now"
+    assert plan.predicted_finish == at(2.5)
+    assert plan.estimated_grid_cost_dkk == 30
+
+
 def test_source_independent_target_replans_from_observed_progress_and_expires():
     request = DepartureRequest(90, at(3))
     initial = plan_departure(Observations(80, True, True), request, TIMING, NOW, [])
@@ -89,3 +100,25 @@ def test_departure_restores_the_reserve_before_waiting_for_cheap_power():
         (at(0), at(0.5)), (at(2), at(7.5)),
     ]
     assert plan.estimated_grid_cost_dkk == 47.5
+
+
+@pytest.mark.parametrize(("month", "day", "start_hour", "end_hour", "end_fold"), [
+    (3, 29, 1, 3, 0),  # A skipped hour still takes one real hour.
+    (10, 25, 2, 2, 1),  # Both copies of 02:00 are distinct instants.
+])
+def test_departure_schedules_by_elapsed_time_across_copenhagen_clock_changes(
+    month, day, start_hour, end_hour, end_fold,
+):
+    zone = ZoneInfo("Europe/Copenhagen")
+    start = datetime(2026, month, day, start_hour, tzinfo=zone)
+    end = datetime(2026, month, day, end_hour, tzinfo=zone, fold=end_fold)
+    deadline = end.astimezone(UTC) + timedelta(minutes=30)
+    plan = plan_departure(
+        Observations(90, True, True), DepartureRequest(100, deadline), TIMING, start,
+        [GridPriceSlot(start, end, -1)],
+    )
+    assert plan.action == "charge_now"
+    assert plan.latest_safe_start == start.astimezone(UTC)
+    assert plan.predicted_finish == deadline
+    assert plan.estimated_grid_cost_dkk == -5
+    assert plan.price_coverage_complete

@@ -2,7 +2,7 @@
 
 from math import isfinite
 
-from homeassistant.config_entries import ConfigFlow
+from homeassistant.config_entries import ConfigFlow, OptionsFlowWithReload
 from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
@@ -16,6 +16,10 @@ from . import DOMAIN
 
 class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
     """Configure a single controller for Fabia."""
+
+    @staticmethod
+    def async_get_options_flow(config_entry):
+        return FabiaDepartureOptions()
 
     async def async_step_user(self, user_input=None):
         if self._async_current_entries():
@@ -65,4 +69,29 @@ class FabiaConfigFlow(ConfigFlow, domain=DOMAIN):
                     ),
                 }
             ),
+        )
+
+
+class FabiaDepartureOptions(OptionsFlowWithReload):
+    """Set explicit timing assumptions without enabling any charger commands."""
+
+    async def async_step_init(self, user_input=None):
+        errors = {}
+        fields = {
+            "departure_wall_kwh_per_percent": ("kWh/%", 0.001, 10),
+            "departure_conservative_kw": ("kW", 0.01, 100),
+            "departure_finish_allowance_minutes": ("min", 0, 1440),
+        }
+        if user_input is not None:
+            if all(low <= user_input[key] <= high for key, (_, low, high) in fields.items()):
+                return self.async_create_entry(data={**self.config_entry.options, **user_input})
+            errors["base"] = "invalid_departure_timing"
+        return self.async_show_form(
+            step_id="init",
+            errors=errors,
+            data_schema=self.add_suggested_values_to_schema(vol.Schema({
+                vol.Required(key): NumberSelector(NumberSelectorConfig(
+                    unit_of_measurement=unit, min=low, max=high, step="any",
+                )) for key, (unit, low, high) in fields.items()
+            }), self.config_entry.options),
         )
