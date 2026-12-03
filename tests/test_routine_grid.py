@@ -57,6 +57,25 @@ def test_routine_plan_waits_with_unset_or_unmet_ceiling(ceiling):
     assert plan.price_coverage_complete is False
 
 
+@pytest.mark.parametrize("future_price", [None, 0.8], ids=["unknown", "known-ineligible"])
+def test_routine_pause_while_importing_reports_price_coverage_without_windows(future_price):
+    plan = plan_routine_grid(
+        Observations(65, True, True, grid_power_w=4100, charger_power_w=4100),
+        RoutineGridPolicy(price_ceiling_dkk_per_kwh=0.5),
+        NOW,
+        [slot(0, 1, 0.8), slot(1, 3, future_price)],
+        coverage_end=at(3),
+        reserve_policy=ReservePolicy(solar=SolarPolicy(1400, 0.41)),
+    )
+
+    assert plan.action == "pause"
+    assert plan.price_coverage_complete is (future_price is not None)
+    assert plan.windows == ()
+    assert plan.estimated_priced_windows_cost_dkk is None
+    assert plan.predicted_finish is None
+    assert plan.estimated_energy_needed_kwh == pytest.approx(6.15)
+
+
 def test_routine_plan_uses_only_remaining_known_capacity_and_marks_partial_pricing():
     plan = decide([slot(0, 1, -0.5), slot(1, 2, None)], now=at(0.75))
 
@@ -117,6 +136,14 @@ def test_routine_grid_window_stays_open_when_charging_begins_importing():
     assert [(window.start, window.end) for window in running.windows] == [
         (now, at(1)), (at(2), at(2.5) + timedelta(minutes=1)),
     ]
+
+    unverified = plan_routine_grid(
+        Observations(65, True, True, charger_power_w=4100), policy, now, slots,
+        coverage_end=at(3), reserve_policy=reserve, previous=running,
+    )
+    assert unverified.action == "pause"
+    assert unverified.reason == "Grid power is unverified."
+    assert unverified.windows == running.windows
 
     expired = plan_routine_grid(
         importing, policy, at(1), slots, coverage_end=at(3), reserve_policy=reserve, previous=running,

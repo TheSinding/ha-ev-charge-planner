@@ -177,7 +177,6 @@ def plan_routine_grid(
     battery = observations.battery_percent
     if (
         reserve.action not in ("wait", "pause")
-        or (reserve.action == "pause" and reserve.solar_surplus_w is None)
         or observations.at_home is not True
         or observations.plugged_in is not True
         or battery is None
@@ -242,15 +241,15 @@ def plan_routine_grid(
         else:
             reason = "Waiting for a selected routine grid window."
 
-    # Pause for current grid import without hiding later routine windows.
-    if reserve.action == "pause" and action != "charge_now":
-        if not windows:
-            return reserve
+    # An open grid window permits measured import, not unverified grid power.
+    if reserve.action == "pause" and (action != "charge_now" or reserve.solar_surplus_w is None):
         action, reason = reserve.action, reserve.reason
+    elif not windows and reserve_policy.solar is not None:
+        reason = reserve.reason
 
     return RoutineGridPlan(
         action,
-        reserve.reason if not windows and reserve_policy.solar is not None else reason,
+        reason,
         target,
         solar_surplus_w=reserve.solar_surplus_w,
         solar_usable_since=reserve.solar_usable_since,

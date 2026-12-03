@@ -337,7 +337,8 @@ async def test_shadow_routine_options_publish_a_priced_window_without_actuation(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-async def test_shadow_routine_pause_keeps_future_grid_schedule_visible(hass, freezer):
+@pytest.mark.parametrize("grid_reading", ["importing", "unavailable", "stale"])
+async def test_shadow_routine_pause_keeps_future_grid_schedule_visible(hass, freezer, grid_reading):
     freezer.move_to("2026-12-03T08:00:00Z")
     hass.states.async_set("sensor.battery", "77.5")
     hass.states.async_set("binary_sensor.home", "on")
@@ -355,8 +356,24 @@ async def test_shadow_routine_pause_keeps_future_grid_schedule_visible(hass, fre
         "wall_kwh_per_percent": 0.41,
     }, options={"price_ceiling_dkk_per_kwh": 0})
 
+    assert hass.states.get("sensor.fabia_charge_decision").state == "would_pause"
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
+        if grid_reading == "unavailable":
+            hass.states.async_set("sensor.grid_power", "unavailable")
+        elif grid_reading == "stale":
+            freezer.move_to("2026-12-03T08:01:01Z")
+            hass.states.async_set("sensor.charger_power", "4100", {"unit_of_measurement": "W"})
+            async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+        call.assert_not_called()
+
     decision = hass.states.get("sensor.fabia_charge_decision")
     assert decision.state == "would_pause"
+    assert decision.attributes["mode"] == "shadow"
+    assert decision.attributes["hypothetical"] is True
+    if grid_reading != "importing":
+        assert decision.attributes["reason"] == "Grid power is unverified."
+        assert decision.attributes["solar_surplus_w"] is None
     assert decision.attributes["windows"] == [{
         "start": "2026-12-03T08:10:00+00:00",
         "end": "2026-12-03T08:25:00+00:00",
