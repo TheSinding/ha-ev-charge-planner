@@ -347,9 +347,58 @@ async def test_writer_does_not_confirm_stop_from_idle_with_stale_draw(hass, free
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(("state", "attrs"), [
+    (STATE_UNAVAILABLE, {**AMPS, "phase_draw_a": [None, 0, None]}),
+    ("unknown", {**AMPS, "phase_draw_a": [None, 0, None]}),
+    ("nan", {**AMPS, "phase_draw_a": [None, 0, None]}),
+    ("6", {"unit_of_measurement": "W", "phase_draw_a": [None, 0, None]}),
+    ("6", {**AMPS, "phase_draw_a": [None, False, 0]}),
+    ("6", {**AMPS, "phase_draw_a": [None, None, None]}),
+], ids=["unavailable", "unknown", "nonfinite-limit", "wrong-unit", "boolean-draw", "no-phases"])
+async def test_writer_retries_stop_when_fresh_current_cannot_verify_zero_draw(hass, freezer, state, attrs):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    calls = await install_writer_smoke(hass)
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert calls[-1] == ("start", {})
+    calls.clear()
+
+    hass.states.async_set(CURRENT, state, attrs)
+    await hass.async_block_till_done()
+    assert calls == [("stop", {})]
+    hass.states.async_set(SESSION, "off")
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).state == "pause"
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
+
+    for elapsed, stop_count in ((15, 1), (30, 2)):
+        now = start + timedelta(seconds=elapsed)
+        freezer.move_to(now)
+        async_fire_time_changed(hass, now)
+        await hass.async_block_till_done()
+        assert calls == [("stop", {})] * stop_count
+        assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
+
+    # Restoring only current is not enough: the latest stop still needs idle readback.
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert calls == [("stop", {}), ("stop", {})]
+    hass.states.async_set(SESSION, "off")
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "stop"
+    assert calls == [("stop", {}), ("stop", {}), ("start", {})]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize(("entity", "value", "attrs"), [
     (PLUG, "unknown", {}), (HOUSE_PHASES[1], "23", AMPS),
-], ids=["connection-unknown", "initial-limit-unsafe"])
+    (BATTERY, STATE_UNAVAILABLE, {}), (VEHICLE_TARGET, "nan", {}),
+    (HOUSE_PHASES[1], STATE_UNAVAILABLE, AMPS),
+], ids=["connection-unknown", "initial-limit-unsafe", "battery-unavailable",
+        "invalid-target", "house-phase-unavailable"])
 async def test_writer_cancels_an_unconfirmed_start_when_eligibility_is_lost(hass, entity, value, attrs):
     calls = await install_writer_smoke(hass)
     hass.states.async_set(VEHICLE_TARGET, "45")
@@ -405,7 +454,13 @@ async def test_writer_stops_unconfirmed_start_on_unplug_and_waits_for_stop_readb
     assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
     assert calls == [("stop", {}), ("stop", {})]  # An idle report contradicting draw is not enough.
 
+    hass.states.async_set(SESSION, STATE_UNAVAILABLE)
     hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
+    assert calls == [("stop", {}), ("stop", {})]
+
+    hass.states.async_set(SESSION, "off")
     await hass.async_block_till_done()
     assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "stop"
     assert calls == [("stop", {}), ("stop", {}), ("start", {})]
@@ -583,10 +638,15 @@ async def test_default_shadow_never_calls_available_simulated_actuators(hass):
     decision = hass.states.get(DECISION)
     assert decision.state == "would_charge_now"
     assert decision.attributes["requested_current_a"] == 9
+    assert decision.attributes["mode"] == "shadow"
+    assert decision.attributes["can_send_commands"] is False
     assert "heartbeat" not in decision.attributes
     hass.states.async_set(HOUSE_PHASES[1], "36", AMPS)
     await hass.async_block_till_done()
-    assert hass.states.get(DECISION).state == "would_pause"
+    decision = hass.states.get(DECISION)
+    assert decision.state == "would_pause"
+    assert decision.attributes["can_send_commands"] is False
+    assert "Charger commands: disabled" in await render_dashboard_card(hass, "Decision now")
     assert calls == []
 
 
@@ -594,6 +654,67 @@ async def render_dashboard_card(hass, title):
     dashboard = await hass.async_add_executor_job(load_yaml, str(DASHBOARD))
     card, = (card for card in dashboard["views"][0]["cards"] if card.get("title") == title)
     return Template(card["content"], hass).async_render(parse_result=False)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_active_command_availability_matches_sensor_dashboard_and_service_calls(hass):
+    calls = await install_writer_smoke(hass)
+    assert calls == [("set_target", {"target_percent": 45})]
+
+    async def assert_availability(enabled):
+        attrs = hass.states.get(DECISION).attributes
+        card = await render_dashboard_card(hass, "Decision now")
+        assert attrs["mode"] == "active"
+        assert attrs["hypothetical"] is False
+        assert "**ACTIVE**" in card
+        expected = "enabled" if enabled else "disabled"
+        assert (attrs["can_send_commands"], f"Charger commands: {expected}" in card) == (enabled, True)
+
+    await assert_availability(True)
+    hass.services.async_remove("script", WRITER["stop"])
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    await assert_availability(False)
+    assert hass.states.get(DECISION).attributes["command_error"] == "Writer services unavailable"
+    assert calls == [("set_target", {"target_percent": 45})]
+
+    async def stop(call):
+        calls.append(("stop", dict(call.data)))
+
+    hass.services.async_register("script", WRITER["stop"], stop)
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    await assert_availability(True)
+    assert hass.states.get(DECISION).attributes["command_error"] is None
+    assert calls == [("set_target", {"target_percent": 45}), ("set_current", {"current_a": 6})]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("options", [{}, {"writer": {**WRITER, "stop": WRITER["start"]}}],
+                         ids=["binding-removed", "invalid-binding"])
+async def test_reloading_without_a_valid_writer_returns_to_read_only_shadow(hass, options):
+    calls = await install_writer_smoke(hass)
+    assert calls == [("set_target", {"target_percent": 45})]
+    assert hass.states.get(DECISION).attributes["mode"] == "active"
+
+    entry, = hass.config_entries.async_entries(DOMAIN)
+    hass.config_entries.async_update_entry(entry, options=options)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+
+    decision = hass.states.get(DECISION)
+    assert decision.state == "would_charge_now"
+    assert decision.attributes["mode"] == "shadow"
+    assert decision.attributes["hypothetical"] is True
+    assert decision.attributes["can_send_commands"] is False
+    assert "heartbeat" not in decision.attributes
+    card = await render_dashboard_card(hass, "Decision now")
+    assert "SHADOW — hypothetical recommendations" in card
+    assert "Charger commands: disabled" in card
+    assert calls == [("set_target", {"target_percent": 45})]
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

@@ -486,7 +486,11 @@ class FabiaDecisionSensor(SensorEntity):
         drawing = bool(observations.charger_power_w and observations.charger_power_w > 0) or any(
             isfinite(value) and value > 0 for value in phase_draw
         )
-        no_draw = not drawing and bool(phase_draw) and all(value == 0 for value in phase_draw)
+        # Residual attributes on an invalid current report cannot prove zero draw.
+        no_draw = (
+            limit is not None and not drawing and bool(phase_draw)
+            and all(value == 0 for value in phase_draw)
+        )
         available = writer.available(self.hass)
         eligible = (
             available and observations.at_home is True and observations.plugged_in is True
@@ -516,6 +520,7 @@ class FabiaDecisionSensor(SensorEntity):
         self._attr_native_value = "pause" if stopping else current.action
         self._attr_extra_state_attributes.update(
             mode="active", hypothetical=False, heartbeat=now.isoformat(),
+            can_send_commands=available,
             charge_kind=(
                 ("solar" if plan.action in ("charge_solar", "continue_solar")
                  else "required_departure" if required_departure else "grid")
