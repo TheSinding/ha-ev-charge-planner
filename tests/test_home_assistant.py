@@ -14,7 +14,7 @@ from homeassistant.util.yaml import load_yaml
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
-from custom_components.fabia_charge_controller import DOMAIN
+from custom_components.ev_charge_planner import DOMAIN
 
 DECISION = "sensor.fabia_charge_decision"
 BATTERY = "sensor.simulated_fabia_battery"

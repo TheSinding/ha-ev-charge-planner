@@ -4,7 +4,7 @@ A Home Assistant custom integration for Fabia’s 45% Minimum Charge Reserve, So
 
 ## Install and configure
 
-1. In HACS, add the GitHub repository containing this integration as a custom repository in the **Integration** category. Download **EV Charge Planner**, then restart Home Assistant. For a local checkout, instead copy `custom_components/fabia_charge_controller/` into HA’s `config/custom_components/` and restart. The declared minimum HA version is 2026.2.3.
+1. In HACS, add the GitHub repository containing this integration as a custom repository in the **Integration** category. Download **EV Charge Planner**, then restart Home Assistant. For a local checkout, instead copy `custom_components/ev_charge_planner/` into HA’s `config/custom_components/` and restart. The declared minimum HA version is 2026.2.3.
 2. Go to **Settings → Devices & services → Add integration → EV Charge Planner**. Select these three required entities:
 
    | Input | State expected |

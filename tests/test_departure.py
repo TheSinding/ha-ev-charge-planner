@@ -3,13 +3,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from custom_components.fabia_charge_controller.departure import (
+from custom_components.ev_charge_planner.departure import (
     DepartureRequest,
     DepartureTiming,
     plan_departure,
 )
-from custom_components.fabia_charge_controller.grid_prices import GridPriceSlot
-from custom_components.fabia_charge_controller.planner import ManualOverride, Observations
+from custom_components.ev_charge_planner.grid_prices import GridPriceSlot
+from custom_components.ev_charge_planner.planner import ManualOverride, Observations
 
 NOW = datetime(2026, 12, 3, 8, tzinfo=UTC)
 TIMING = DepartureTiming(0.5, 5, timedelta(minutes=30))

@@ -6,7 +6,7 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
-DOMAIN = "fabia_charge_controller"
+DOMAIN = "ev_charge_planner"
 PLATFORMS = ["select", "sensor"]
 MANUAL_OVERRIDE_CHANGED = f"{DOMAIN}_manual_override_changed"
 HOUSE_CURRENT_KEYS = ("house_current_l1", "house_current_l2", "house_current_l3")

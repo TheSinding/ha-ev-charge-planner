@@ -1,4 +1,4 @@
-# Fabia Charge Controller for Home Assistant
+# EV Charge Planner for Home Assistant
 
 ## Problem Statement
 

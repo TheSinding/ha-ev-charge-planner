@@ -2,14 +2,14 @@
 status: ready-for-agent
 ---
 
-# 0001 — Fabia Charge Controller
+# 0001 — EV Charge Planner
 
 **Current state:** Design and implementation spec approved for a shadow-mode rollout. Implementation has not started. Existing charging and current-limiting automations remain in control.
 
 ## References
 
-- [Implementation spec](../superpowers/specs/2026-12-03-fabia-charge-controller-implementation-spec.md)
-- [Approved design and diagnostic dashboard](../superpowers/specs/2026-12-03-fabia-charge-controller-design.md)
+- [Implementation spec](../superpowers/specs/2026-12-03-ev-charge-planner-implementation-spec.md)
+- [Approved design and diagnostic dashboard](../superpowers/specs/2026-12-03-ev-charge-planner-design.md)
 - [ADR: one current writer and a stop-only HA watchdog](../adr/0001-single-owner-of-car-charging-current.md)
 
 ## Implementation checklist

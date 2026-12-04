@@ -1,11 +1,11 @@
 import pytest
 
-from custom_components.fabia_charge_controller.current import (
+from custom_components.ev_charge_planner.current import (
     CurrentCaps,
     CurrentObservations,
     decide_current,
 )
-from custom_components.fabia_charge_controller.planner import (
+from custom_components.ev_charge_planner.planner import (
     Observations,
     ReservePolicy,
     SolarPolicy,

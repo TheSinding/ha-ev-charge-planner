@@ -1,4 +1,4 @@
-# Fabia charge controller
+# EV Charge Planner
 
 ## Delivery
 
