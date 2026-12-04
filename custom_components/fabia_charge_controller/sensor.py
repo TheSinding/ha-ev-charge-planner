@@ -482,25 +482,31 @@ class FabiaDecisionSensor(SensorEntity):
         if target is not None and not 0 <= target <= 100:
             target = None
         limit = current.applied_current_a
+        phase_draw = tuple(value for value in (measured.charging_phase_a or ()) if value is not None)
         drawing = bool(observations.charger_power_w and observations.charger_power_w > 0) or any(
-            value is not None and isfinite(value) and value > 0
-            for value in (measured.charging_phase_a or ())
+            isfinite(value) and value > 0 for value in phase_draw
         )
+        no_draw = not drawing and bool(phase_draw) and all(value == 0 for value in phase_draw)
         available = writer.available(self.hass)
         eligible = (
             available and observations.at_home is True and observations.plugged_in is True
             and current.requested_current_a > 0 and running is not None and target is not None
             and (running or not drawing)
         )
-        writer.observe(target, limit, running, drawing, self._input_states.get(writer.session_sensor))
+        writer.observe(target, limit, running, no_draw, self._input_states.get(writer.session_sensor))
         if eligible and writer.pending == ("start", True):
             eligible = target == plan.target_percent and limit == current.requested_current_a
-        if eligible and running and limit > current.requested_current_a and writer.pending:
-            # Wait only for a matching reduction, and only until readback is due.
-            eligible = writer.can_wait_for_reduction(now, current.requested_current_a)
+        if eligible and running and writer.pending:
+            # The pending current may take effect before the next applied-limit report.
+            action, expected = writer.pending
+            if action == "set_current" and expected > current.requested_current_a:
+                eligible = False
+            elif limit > current.requested_current_a:
+                # Wait only for a matching reduction, and only until readback is due.
+                eligible = writer.can_wait_for_reduction(now, current.requested_current_a)
         command = writer.command(
-            now, eligible=eligible, plugged_in=observations.plugged_in, running=running,
-            target=target, limit=limit, desired_target=plan.target_percent,
+            now, eligible=eligible, running=running, target=target, limit=limit,
+            desired_target=plan.target_percent,
             desired_limit=current.requested_current_a, drawing=drawing,
         )
         stopping = (

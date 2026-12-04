@@ -52,7 +52,7 @@ async def install_writer_smoke(hass, *, active=True, charging=False, fail_stop=F
     return await setup_writer_smoke(hass, active=active, fail_stop=fail_stop)
 
 
-async def setup_writer_smoke(hass, *, active=True, fail_stop=False):
+async def setup_writer_smoke(hass, *, active=True, fail_stop=False, solar=False):
     calls = []
     for action in ("set_target", "set_current", "start", "stop"):
         async def service(call, action=action):
@@ -66,6 +66,8 @@ async def setup_writer_smoke(hass, *, active=True, fail_stop=False):
         **{f"house_current_l{i}": sensor for i, sensor in enumerate(HOUSE_PHASES, 1)},
         "charger_current": CURRENT, "equipment_cap_a": 24, "vehicle_cap_a": 20,
         "max_phase_voltage_v": 253,
+        **({"grid_power": GRID, "charger_power": CHARGER, "minimum_surplus_w": 1400,
+            "wall_kwh_per_percent": 0.6} if solar else {}),
     }, options={"writer": WRITER} if active else {})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -152,6 +154,112 @@ async def test_writer_does_not_repeat_or_compound_unconfirmed_recovery(hass, fre
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_stops_when_pending_increase_would_overload_l2(hass, freezer):
+    start, calls = await start_recovery_smoke(hass, freezer)
+    freezer.move_to(start + timedelta(seconds=120))
+    report_recovery_sample(hass, 6)
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 7})]
+
+    freezer.move_to(start + timedelta(seconds=125))
+    hass.states.async_set(HOUSE_PHASES[1], "28", AMPS)
+    await hass.async_block_till_done()
+    decision = hass.states.get(DECISION)
+    assert decision.attributes["applied_current_a"] == 6
+    assert decision.attributes["requested_current_a"] == 6
+    assert calls == [("set_current", {"current_a": 7}), ("stop", {})]
+    assert decision.state == "pause"
+
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    hass.states.async_set(SESSION, "off")
+    hass.states.async_set(HOUSE_PHASES[1], "18", AMPS)
+    hass.states.async_set(PLUG, "on")
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "stop"
+    assert calls == [("set_current", {"current_a": 7}), ("stop", {})]
+
+    # The delayed 7 A can still land while stopped. Restore 6 A before restarting.
+    hass.states.async_set(CURRENT, "7", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert calls[-1] == ("set_current", {"current_a": 6})
+    assert len(calls) == 3
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert calls[-1] == ("start", {})
+    assert len(calls) == 4
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("applied", [6, 6.5], ids=["unchanged", "partial-readback"])
+async def test_writer_checks_pending_increase_against_solar_cap(hass, freezer, applied):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+
+    def report_solar_sample(elapsed):
+        freezer.move_to(start + timedelta(seconds=elapsed))
+        report_recovery_sample(hass, 6)
+        hass.states.async_set(BATTERY, "60")
+        hass.states.async_set(VEHICLE_TARGET, "80")
+        hass.states.async_set(CHARGER, "1518", {"unit_of_measurement": "W"})
+        hass.states.async_set(GRID, "-500", {"unit_of_measurement": "W"})
+
+    report_solar_sample(0)
+    calls = await setup_writer_smoke(hass, solar=True)
+    for elapsed in (40, 80, 120):
+        report_solar_sample(elapsed)
+        await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 7})]
+
+    freezer.move_to(start + timedelta(seconds=125))
+    hass.states.async_set(CURRENT, str(applied), {**AMPS, "phase_draw_a": [None, 6, None]})
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 7})]
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] is None
+
+    # No import yet, but the live surplus now supports only 6 A on the active phase.
+    hass.states.async_set(GRID, "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    decision = hass.states.get(DECISION)
+    assert decision.attributes["applied_current_a"] == applied
+    assert decision.attributes["requested_current_a"] == 6
+    assert decision.attributes["current_binding_constraint"] == "solar_surplus"
+    assert calls == [("set_current", {"current_a": 7}), ("stop", {})]
+    assert decision.state == "pause"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_writer_keeps_stop_intent_when_pending_increase_confirms_during_service(hass, freezer):
+    start, calls = await start_recovery_smoke(hass, freezer)
+    dispatched, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_current_service(call):
+        calls.append(("set_current", dict(call.data)))
+        dispatched.set()
+        await release.wait()
+
+    hass.services.async_register("script", WRITER["set_current"], hold_current_service)
+    freezer.move_to(start + timedelta(seconds=120))
+    report_recovery_sample(hass, 6)
+    try:
+        async with asyncio.timeout(1):
+            await dispatched.wait()
+        freezer.move_to(start + timedelta(seconds=125))
+        hass.states.async_set(HOUSE_PHASES[1], "28", AMPS)
+        await asyncio.sleep(0)
+        assert hass.states.get(DECISION).attributes["requested_current_a"] == 6
+
+        freezer.move_to(start + timedelta(seconds=126))
+        report_recovery_sample(hass, 7)
+        await asyncio.sleep(0)
+        assert hass.states.get(DECISION).attributes["applied_current_a"] == 7
+    finally:
+        release.set()
+    await hass.async_block_till_done()
+    assert calls == [("set_current", {"current_a": 7}), ("stop", {})]
+    assert hass.states.get(DECISION).state == "pause"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize(("applied", "safety_command"), [
     (7, ("set_current", {"current_a": 6})),
     (6, ("stop", {})),
@@ -212,7 +320,37 @@ async def test_writer_cannot_start_without_the_stop_service(hass):
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-async def test_writer_cancels_an_unconfirmed_start_when_connection_becomes_unknown(hass):
+async def test_writer_does_not_confirm_stop_from_idle_with_stale_draw(hass, freezer):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    calls = await install_writer_smoke(hass)
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert calls[-1] == ("start", {})
+
+    now = start + timedelta(seconds=61)
+    freezer.move_to(now)
+    async_fire_time_changed(hass, now)
+    await hass.async_block_till_done()
+    assert calls[-1] == ("stop", {})
+    hass.states.async_set(SESSION, "off")
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).state == "pause"
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
+
+    hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "stop"
+    assert [action for action, _ in calls] == ["set_target", "set_current", "start", "stop"]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(("entity", "value", "attrs"), [
+    (PLUG, "unknown", {}), (HOUSE_PHASES[1], "23", AMPS),
+], ids=["connection-unknown", "initial-limit-unsafe"])
+async def test_writer_cancels_an_unconfirmed_start_when_eligibility_is_lost(hass, entity, value, attrs):
     calls = await install_writer_smoke(hass)
     hass.states.async_set(VEHICLE_TARGET, "45")
     await hass.async_block_till_done()
@@ -221,7 +359,7 @@ async def test_writer_cancels_an_unconfirmed_start_when_connection_becomes_unkno
     assert calls[-1] == ("start", {})
     assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
 
-    hass.states.async_set(PLUG, "unknown")
+    hass.states.async_set(entity, value, attrs)
     await hass.async_block_till_done()
     assert calls[-1] == ("stop", {})
     assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"

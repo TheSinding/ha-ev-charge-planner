@@ -108,10 +108,10 @@ def decide_current(
             if (
                 previous.binding_constraint == "recovery_rate"
                 and previous.recovery_since is not None and now >= previous.recovery_since
-                and applied == previous.applied_current_a
+                and previous.applied_current_a is not None and applied >= previous.applied_current_a
                 and max(house) < RECOVER_BELOW_A and requested >= baseline
             ):
-                # Keep the same safe step across reports, without compounding it.
+                # Keep the same safe step even across partial readback, without compounding it.
                 return CurrentDecision(plan.action, baseline, applied, "recovery_rate",
                                        previous.recovery_since)
             baseline = floor(applied)

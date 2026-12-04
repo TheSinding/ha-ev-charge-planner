@@ -49,7 +49,7 @@ class ActiveWriter:
     def available(self, hass):
         return all(hass.services.has_service("script", name) for name in self.services.values())
 
-    def observe(self, target, limit, running, drawing, session_sample):
+    def observe(self, target, limit, running, no_draw, session_sample):
         if running is not None:
             self.was_running = running
         if limit is not None:
@@ -61,7 +61,7 @@ class ActiveWriter:
                 self.last_confirmed_action = action
                 if self.stop_requested_at is None:
                     self.command_error = None
-        if (self.stop_requested_at is not None and running is False and not drawing
+        if (self.stop_requested_at is not None and running is False and no_draw
                 and session_sample is not self.stop_sample):
             self.stop_requested_at = None
             self.stop_sample = None
@@ -79,23 +79,22 @@ class ActiveWriter:
             return False
         return True
 
-    def command(self, now, *, eligible, plugged_in, running, target, limit, desired_target,
-                desired_limit, drawing):
-        if self.pending == ("start", True):
-            if not eligible and self.stop_requested_at is None:
-                # Preserve the stop intent even if eligibility returns during the start call.
-                self.stop_required = True
-        elif plugged_in is False:
-            self.pending = None
+    def command(self, now, *, eligible, running, target, limit, desired_target, desired_limit, drawing):
+        session_possible = self.was_running or drawing or self.pending == ("start", True)
+        if not eligible and session_possible and self.stop_requested_at is None:
+            # Preserve the stop intent if an in-flight call delays dispatch.
+            self.stop_required = True
         if self.task is not None:
             return None
-        if self.stop_required or not eligible or self.stop_requested_at is not None:
-            if self.stop_required or self.was_running or drawing or self.pending == ("start", True):
-                if (self.stop_requested_at is None
-                        or now - self.stop_requested_at >= timedelta(seconds=30)):
-                    return "stop", None
+        if self.stop_required or self.stop_requested_at is not None:
+            if (self.stop_requested_at is None
+                    or now - self.stop_requested_at >= timedelta(seconds=30)):
+                return "stop", None
+            return None
+        if not eligible:
             return None
         if self.pending is not None:
+            # Unplugging or stopping does not cancel a queued limit or target write.
             return None
         # Reduce immediately, even while the target needs changing mid-session.
         if running and limit > desired_limit:
