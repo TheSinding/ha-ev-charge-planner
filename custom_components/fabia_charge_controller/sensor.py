@@ -483,9 +483,8 @@ class FabiaDecisionSensor(SensorEntity):
             target = None
         limit = current.applied_current_a
         phase_draw = tuple(value for value in (measured.charging_phase_a or ()) if value is not None)
-        drawing = bool(observations.charger_power_w and observations.charger_power_w > 0) or any(
-            isfinite(value) and value > 0 for value in phase_draw
-        )
+        drawing_on_phases = any(isfinite(value) and value > 0 for value in phase_draw)
+        drawing = drawing_on_phases or bool(observations.charger_power_w and observations.charger_power_w > 0)
         # Residual attributes on an invalid current report cannot prove zero draw.
         no_draw = (
             limit is not None and not drawing and bool(phase_draw)
@@ -517,14 +516,20 @@ class FabiaDecisionSensor(SensorEntity):
             writer.stop_required or writer.stop_requested_at is not None
             or (command is not None and command[0] == "stop")
         )
+        charge_kind = None
+        if eligible and not stopping and target == plan.target_percent:
+            if plan.action in ("charge_solar", "continue_solar"):
+                charge_kind = "solar"
+            else:
+                charge_kind = "required_departure" if required_departure else "grid"
         self._attr_native_value = "pause" if stopping else current.action
         self._attr_extra_state_attributes.update(
             mode="active", hypothetical=False, heartbeat=now.isoformat(),
             can_send_commands=available,
-            charge_kind=(
-                ("solar" if plan.action in ("charge_solar", "continue_solar")
-                 else "required_departure" if required_departure else "grid")
-                if eligible and not stopping and target == plan.target_percent else None
+            charge_kind=charge_kind,
+            watchdog_required_running=(
+                charge_kind == "required_departure" and running is True and drawing_on_phases
+                and command is None and writer.pending is None and writer.task is None
             ),
             last_applied_limit_a=writer.last_applied_limit_a,
             last_confirmed_action=writer.last_confirmed_action,
