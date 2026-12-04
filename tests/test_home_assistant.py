@@ -52,7 +52,7 @@ async def install_writer_smoke(hass, *, active=True, charging=False, fail_stop=F
     return await setup_writer_smoke(hass, active=active, fail_stop=fail_stop)
 
 
-async def setup_writer_smoke(hass, *, active=True, fail_stop=False, solar=False):
+async def setup_writer_smoke(hass, *, active=True, fail_stop=False, solar=False, options=None):
     calls = []
     for action in ("set_target", "set_current", "start", "stop"):
         async def service(call, action=action):
@@ -68,7 +68,7 @@ async def setup_writer_smoke(hass, *, active=True, fail_stop=False, solar=False)
         "max_phase_voltage_v": 253,
         **({"grid_power": GRID, "charger_power": CHARGER, "minimum_surplus_w": 1400,
             "wall_kwh_per_percent": 0.6} if solar else {}),
-    }, options={"writer": WRITER} if active else {})
+    }, options={**(options or {}), **({"writer": WRITER} if active else {})})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -648,6 +648,43 @@ async def test_default_shadow_never_calls_available_simulated_actuators(hass):
     assert decision.attributes["can_send_commands"] is False
     assert "Charger commands: disabled" in await render_dashboard_card(hass, "Decision now")
     assert calls == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("session, draw, l2, may_continue", [
+    ("on", 12, 23, True), ("off", 0, 10, False), ("on", 0, 10, False), ("on", 12, 31, False),
+], ids=["running", "not-started", "engaged-without-draw", "unconfirmed-reduction"])
+async def test_active_decision_only_offers_watchdog_continuation_for_running_full_by(
+    hass, freezer, session, draw, l2, may_continue,
+):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    report_writer_sample(hass, charging=session == "on")
+    hass.states.async_set(VEHICLE_TARGET, "100")
+    hass.states.async_set(CURRENT, "16", {**AMPS, "phase_draw_a": [None, draw, None]})
+    hass.states.async_set(HOUSE_PHASES[1], str(l2), AMPS)
+    hass.states.async_set("input_datetime.fabia_full_by", "2026-12-03 11:00:00", {
+        "has_date": True, "has_time": True, "timestamp": (start + timedelta(hours=1)).timestamp(),
+    })
+    calls = await setup_writer_smoke(hass, options={
+        "departure_wall_kwh_per_percent": 0.5,
+        "departure_conservative_kw": 5,
+        "departure_finish_allowance_minutes": 30,
+    })
+    attrs = hass.states.get(DECISION).attributes
+    assert attrs["charge_kind"] == "required_departure"
+    assert attrs["watchdog_required_running"] is may_continue
+    if may_continue:
+        assert attrs["last_applied_limit_a"] == 16
+        assert calls == []
+
+
+async def test_dashboard_shows_armed_watchdog_without_a_controller(hass):
+    hass.states.async_set("automation.fabia_stop_only_watchdog", "on")
+    card = await render_dashboard_card(hass, "Current and safety")
+    assert "Fabia telemetry unavailable" in card
+    assert "Watchdog: armed" in card
+    assert "Heartbeat: Unavailable" in card
 
 
 async def render_dashboard_card(hass, title):

@@ -1,0 +1,133 @@
+# Standalone native HA automation, not installed or enabled by the integration.
+id: fabia_stop_only_watchdog
+alias: Fabia Stop-only Watchdog
+initial_state: false
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: time_pattern
+    seconds: "/15"
+variables:
+  inputs:
+    decision: sensor.fabia_charge_decision
+    session: binary_sensor.fabia_watchdog_session
+    location: device_tracker.fabia_watchdog_location
+    plug: binary_sensor.fabia_watchdog_plug
+    limit: sensor.fabia_watchdog_applied_current
+    phases: [sensor.fabia_watchdog_house_l1, sensor.fabia_watchdog_house_l2, sensor.fabia_watchdog_house_l3]
+    equipment_cap_a: null
+    vehicle_cap_a: null
+    stop_script: script.fabia_watchdog_stop
+conditions:
+  - condition: template
+    value_template: >-
+      {% set heartbeat = as_timestamp(state_attr(inputs.decision, 'heartbeat'), none) %}
+      {{ not (state_attr(inputs.decision, 'mode') == 'active' and heartbeat is not none
+              and 0 <= as_timestamp(now()) - heartbeat <= 30) }}
+actions:
+  - condition: not
+    conditions:
+      - condition: template
+        value_template: &verified_idle >-
+          {% set session = states[inputs.session] %}
+          {% set limit = states[inputs.limit] %}
+          {% set draw = state_attr(inputs.limit, 'phase_draw_a') %}
+          {% set t = as_timestamp(now()) %}
+          {{ session is not none and session.state == 'off'
+             and 0 <= t - as_timestamp(session.last_reported) <= 60
+             and as_timestamp(session.last_reported) > (stop_sent_at | default(0))
+             and limit is not none and limit.attributes.get('unit_of_measurement') == 'A'
+             and is_number(limit.state) and limit.state | float >= 0
+             and 0 <= t - as_timestamp(limit.last_reported) <= 60
+             and as_timestamp(limit.last_reported) > (stop_sent_at | default(0))
+             and draw is sequence and draw is not string and draw is not mapping and draw | count == 3
+             and draw | reject('none') | list | count > 0
+             and draw | reject('none') | reject('boolean') | select('number')
+                  | select('eq', 0) | list | count == draw | reject('none') | list | count }}
+  - condition: not
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set t = as_timestamp(now()) %}
+          {% set heartbeat = as_timestamp(state_attr(inputs.decision, 'heartbeat'), none) %}
+          {% set deadline = as_timestamp(state_attr(inputs.decision, 'departure_deadline'), 0) %}
+          {% set applied = state_attr(inputs.decision, 'last_applied_limit_a') %}
+          {% set limit = states[inputs.limit] %}
+          {% set draw = state_attr(inputs.limit, 'phase_draw_a') %}
+          {% macro fresh(sample) -%}
+            {{ sample is not none and 0 <= t - as_timestamp(sample.last_reported) <= 60 }}
+          {%- endmacro %}
+          {% macro unchanged(entity, expected) -%}
+            {% set sample = states[entity] -%}
+            {{ fresh(sample) == 'True' and sample.state == expected
+               and as_timestamp(sample.last_changed) <= heartbeat }}
+          {%- endmacro %}
+          {% set check = namespace(safe=false, drawing=false) %}
+          {% if state_attr(inputs.decision, 'mode') == 'active' and heartbeat is not none
+                and 30 < t - heartbeat and t < deadline
+                and state_attr(inputs.decision, 'charge_kind') == 'required_departure'
+                and state_attr(inputs.decision, 'watchdog_required_running') is true
+                and unchanged(inputs.session, 'on') == 'True'
+                and unchanged(inputs.location, 'home' if inputs.location.startswith('device_tracker.') else 'on') == 'True'
+                and unchanged(inputs.plug, 'on') == 'True'
+                and is_number(applied) and 6 <= applied | float <= 32
+                and is_number(inputs.equipment_cap_a) and applied | float <= inputs.equipment_cap_a | float
+                and is_number(inputs.vehicle_cap_a) and applied | float <= inputs.vehicle_cap_a | float
+                and fresh(limit) == 'True' and limit.attributes.get('unit_of_measurement') == 'A'
+                and is_number(limit.state) and limit.state | float == applied | float
+                and draw is sequence and draw is not string and draw is not mapping and draw | count == 3
+                and inputs.phases | unique | list | count == 3 and inputs.phases | count == 3 %}
+            {% set check.safe = true %}
+            {% for entity in inputs.phases %}
+              {% set house = states[entity] %}
+              {% set charging = draw[loop.index0] %}
+              {% if fresh(house) != 'True' or house.attributes.get('unit_of_measurement') != 'A'
+                    or not is_number(house.state) or not 0 <= house.state | float <= 28 %}
+                {% set check.safe = false %}
+              {% elif charging is not none %}
+                {# Project total at the last applied limit, not just at today's measured draw. #}
+                {% set total = house.state | float %}
+                {% if charging is not number or charging is boolean or not is_number(charging)
+                      or not 0 <= charging <= [total, applied | float] | min
+                      or total - charging + applied | float > 28 %}
+                  {% set check.safe = false %}
+                {% elif charging > 0 %}
+                  {% set check.drawing = true %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+          {% endif %}
+          {{ check.safe and check.drawing }}
+  - variables:
+      stop_sent_at: 0
+      stopped: false
+  - repeat:
+      sequence:
+        - variables:
+            stop_sent_at: "{{ as_timestamp(now()) }}"
+        # Do not let a stuck stop script block the independent readback deadline.
+        - if:
+            - condition: template
+              value_template: "{{ inputs.stop_script is string and inputs.stop_script is match('^script[.][a-z0-9_]+$') }}"
+          then:
+            - action: script.turn_on
+              continue_on_error: true
+              target:
+                entity_id: "{{ inputs.stop_script }}"
+        - delay: "00:00:30"
+        - variables:
+            stopped: *verified_idle
+        - if:
+            - condition: template
+              value_template: "{{ not stopped }}"
+          then:
+            - action: persistent_notification.create
+              data:
+                notification_id: fabia_watchdog_stop_unconfirmed
+                title: "Fabia watchdog: stop unconfirmed"
+                message: >-
+                  The watchdog could not confirm charging stopped after loss of the controller
+                  heartbeat. Check Fabia, the charger, the stop script and local telemetry.
+      until:
+        - condition: template
+          value_template: "{{ stopped }}"

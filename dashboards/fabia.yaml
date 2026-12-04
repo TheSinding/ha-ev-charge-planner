@@ -117,11 +117,17 @@ views:
           {% macro connected(value) -%}
             {{ 'Yes' if value is sameas true else 'No' if value is sameas false else 'Unverified' }}
           {%- endmacro %}
+          {% set shadow = state_attr(decision, 'mode') == 'shadow' %}
+          {% set fallback = 'Not applicable in shadow' if shadow else 'Unavailable' %}
+          {% set watchdog = states('automation.fabia_stop_only_watchdog') %}
+          {% set heartbeat = state_attr(decision, 'heartbeat') %}
+          {% set reported = as_timestamp(heartbeat, none) %}
+          {% set heartbeat_status = 'fresh' if reported is not none and 0 <= as_timestamp(now()) - reported <= 30 else 'expired or invalid' %}
+          - Heartbeat: {{ fallback if reported is none else heartbeat_status ~ ' (' ~ heartbeat ~ ')' }}
+          - Watchdog: {{ 'armed' if watchdog == 'on' else 'disabled' if watchdog == 'off' else fallback }}
           {% if not has_value(decision) %}
           **Fabia telemetry unavailable.**
           {% else %}
-          {% set shadow = state_attr(decision, 'mode') == 'shadow' %}
-          {% set fallback = 'Not applicable in shadow' if shadow else 'Unavailable' %}
           {% set phases = state_attr(decision, 'house_phase_a') or [none, none, none] %}
           {% set stale = state_attr(decision, 'stale_meter_inputs') or [] %}
           {% if shadow %}
@@ -140,8 +146,6 @@ views:
           - Applied current: {{ reading(state_attr(decision, 'applied_current_a'), ' A') }}
           - Binding constraint: {{ (state_attr(decision, 'current_binding_constraint') or 'Unavailable') | replace('_', ' ') }}
           - Stale meter inputs: {{ stale | join(', ') if stale else 'None reported; unverified readings are marked unavailable' }}
-          - Heartbeat: {{ state_attr(decision, 'heartbeat') or fallback }}
-          - Watchdog: {{ state_attr(decision, 'watchdog_state') or fallback }}
           - Last confirmed action or stop reason: {{ state_attr(decision, 'last_confirmed_action') or fallback }}
           {% endif %}
       - type: history-graph
