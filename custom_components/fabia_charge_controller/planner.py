@@ -9,6 +9,7 @@ from typing import ClassVar
 from .grid_prices import GridPriceSlot
 
 CONSERVATIVE_CHARGING_KW = 4.1
+ROUTINE_CHARGE_TARGET = 80
 
 
 class ManualOverride(StrEnum):
@@ -64,7 +65,7 @@ def plan_reserve(
     *,
     now: float = 0,
     previous: Plan | None = None,
-    solar_target_percent: int = 80,
+    solar_target_percent: int = ROUTINE_CHARGE_TARGET,
     manual_override: ManualOverride = ManualOverride.AUTOMATIC,
 ) -> Plan:
     """Restore the reserve first, then consider solar with consecutive observations.
@@ -184,7 +185,7 @@ def plan_routine_grid(
     ):
         return reserve
 
-    target = 80
+    target = ROUTINE_CHARGE_TARGET
     wall_energy = (
         reserve_policy.solar.wall_kwh_per_percent
         if reserve_policy.solar is not None

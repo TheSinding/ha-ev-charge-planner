@@ -115,6 +115,9 @@ class FabiaOptionsFlow(OptionsFlowWithReload):
                     if not isfinite(value) or (key == "wall_kwh_per_percent" and value <= 0):
                         errors[key] = "invalid_number"
             if not errors:
+                # Preserve the private binding; the options form cannot grant write authority.
+                if "writer" in self.config_entry.options:
+                    user_input = {**user_input, "writer": self.config_entry.options["writer"]}
                 return self.async_create_entry(data=user_input)
 
         fields = {vol.Optional("price_ceiling_dkk_per_kwh"): vol.Coerce(float)}

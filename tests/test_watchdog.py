@@ -2,14 +2,16 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from homeassistant.util.yaml import load_yaml
 import pytest
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.common import async_fire_time_changed, mock_restore_cache
 
 WATCHDOG = Path(__file__).resolve().parents[1] / "automations/fabia_watchdog.yaml"
 AUTOMATION = "automation.fabia_stop_only_watchdog"
+ARMED = "input_boolean.fabia_watchdog_armed"
 DECISION = "sensor.fabia_charge_decision"
 SESSION = "binary_sensor.simulated_watchdog_session"
 LOCATION = "device_tracker.simulated_watchdog_location"
@@ -20,7 +22,7 @@ AMPS = {"unit_of_measurement": "A"}
 START = datetime(2026, 12, 3, 10, tzinfo=UTC)
 
 
-async def install_watchdog(hass, *, enabled=True, stop_outcome="confirmed"):
+async def install_watchdog(hass, *, arm=True, stop_outcome="confirmed"):
     calls = []
 
     async def stop(_call):
@@ -41,9 +43,12 @@ async def install_watchdog(hass, *, enabled=True, stop_outcome="confirmed"):
     )
     assert await async_setup_component(hass, "automation", {"automation": [watchdog]})
     await hass.async_block_till_done()
-    assert hass.states.is_state(AUTOMATION, "off")
-    if enabled:
-        await hass.services.async_call("automation", "turn_on", {"entity_id": AUTOMATION}, blocking=True)
+    if arm:
+        assert await async_setup_component(hass, "input_boolean", {
+            "input_boolean": {"fabia_watchdog_armed": {}},
+        })
+        assert hass.states.is_state(ARMED, "off")
+        await hass.services.async_call("input_boolean", "turn_on", {"entity_id": ARMED}, blocking=True)
     return calls
 
 
@@ -78,7 +83,7 @@ async def tick(hass, freezer, seconds, *, report=None, deadline=False):
 @pytest.fixture(autouse=True)
 async def stop_watchdog_after_test(hass):
     yield
-    if hass.states.is_state(AUTOMATION, "on"):
+    if hass.states.get(AUTOMATION) is not None:
         await hass.services.async_call("automation", "turn_off", {"entity_id": AUTOMATION}, blocking=True)
 
 
@@ -87,11 +92,36 @@ async def test_watchdog_only_stops_solar_after_heartbeat_loss_when_armed(hass, f
     freezer.move_to(START)
     report_local(hass)
     report_decision(hass, "solar")
-    calls = await install_watchdog(hass, enabled=enabled)
+    calls = await install_watchdog(hass, arm=enabled)
     await tick(hass, freezer, 30, report=lambda: report_local(hass))
     assert calls == []
     await tick(hass, freezer, 45, report=lambda: report_local(hass))
     assert calls == (["stop"] if enabled else [])
+
+
+@pytest.mark.parametrize("approval", [None, "off", "on"], ids=["no-helper", "disarmed", "armed"])
+async def test_watchdog_only_restores_stop_authority_after_operator_approval(hass, freezer, approval):
+    freezer.move_to(START)
+    report_local(hass)
+    restored = [State(AUTOMATION, "on")]
+    if approval is not None:
+        restored.append(State(ARMED, approval))
+    mock_restore_cache(hass, restored)
+    if approval is not None:
+        assert await async_setup_component(hass, "input_boolean", {
+            "input_boolean": {"fabia_watchdog_armed": {}},
+        })
+    calls = await install_watchdog(hass, arm=False)  # No turn_on at startup.
+    await tick(hass, freezer, 45)
+    assert calls == (["stop"] if approval == "on" else [])
+
+    if approval != "on":
+        await hass.services.async_call("automation", "trigger", {
+            "entity_id": AUTOMATION, "skip_condition": True,
+        })
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert calls == []
 
 
 @pytest.mark.parametrize("unsafe", [None, "phase-age", "location-age", "plug-age", "away", "unplugged",
@@ -134,6 +164,38 @@ async def test_watchdog_leaves_verified_idle_charger_alone_without_heartbeat(has
     calls = await install_watchdog(hass)
     await tick(hass, freezer, 45)
     assert calls == []
+
+
+async def test_watchdog_confirms_staggered_idle_reports_across_a_retry(hass, freezer):
+    freezer.move_to(START)
+    report_local(hass)
+    calls = await install_watchdog(hass, stop_outcome="no-readback")
+    assert await async_setup_component(hass, "persistent_notification", {})
+    await tick(hass, freezer, 45)
+    assert calls == ["stop"]
+
+    await tick(hass, freezer, 60, report=lambda: hass.states.async_set(SESSION, "off"))
+    await tick(hass, freezer, 75, deadline=True)
+    assert calls == ["stop", "stop"]
+    await tick(hass, freezer, 90, report=lambda: hass.states.async_set(
+        LIMIT, "16", {**AMPS, "phase_draw_a": [None, 0, None]},
+    ))
+    await tick(hass, freezer, 105, deadline=True)
+    assert calls == ["stop", "stop"]
+
+
+async def test_disarming_watchdog_cancels_further_stop_retries(hass, freezer):
+    freezer.move_to(START)
+    report_local(hass)
+    calls = await install_watchdog(hass, stop_outcome="no-readback")
+    assert await async_setup_component(hass, "persistent_notification", {})
+    await tick(hass, freezer, 45)
+    assert calls == ["stop"]
+
+    await hass.services.async_call("input_boolean", "turn_off", {"entity_id": ARMED}, blocking=True)
+    await tick(hass, freezer, 75, deadline=True)
+    await tick(hass, freezer, 105, deadline=True)
+    assert calls == ["stop"]
 
 
 @pytest.mark.parametrize("stop_outcome", ["error", "no-readback", "confirmed"])

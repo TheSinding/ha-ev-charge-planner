@@ -124,7 +124,8 @@ views:
           {% set reported = as_timestamp(heartbeat, none) %}
           {% set heartbeat_status = 'fresh' if reported is not none and 0 <= as_timestamp(now()) - reported <= 30 else 'expired or invalid' %}
           - Heartbeat: {{ fallback if reported is none else heartbeat_status ~ ' (' ~ heartbeat ~ ')' }}
-          - Watchdog: {{ 'armed' if watchdog == 'on' else 'disabled' if watchdog == 'off' else fallback }}
+          {% set armed = watchdog == 'on' and is_state('input_boolean.fabia_watchdog_armed', 'on') %}
+          - Watchdog: {{ 'armed' if armed else 'disabled' if watchdog in ['on', 'off'] else fallback }}
           {% if not has_value(decision) %}
           **Fabia telemetry unavailable.**
           {% else %}
@@ -145,8 +146,11 @@ views:
           - Requested current: {{ reading(state_attr(decision, 'requested_current_a'), ' A') }}
           - Applied current: {{ reading(state_attr(decision, 'applied_current_a'), ' A') }}
           - Binding constraint: {{ (state_attr(decision, 'current_binding_constraint') or 'Unavailable') | replace('_', ' ') }}
-          - Stale meter inputs: {{ stale | join(', ') if stale else 'None reported; unverified readings are marked unavailable' }}
+          - Stale inputs: {{ stale | join(', ') if stale else 'None reported; unverified readings are marked unavailable' }}
           - Last confirmed action or stop reason: {{ state_attr(decision, 'last_confirmed_action') or fallback }}
+          {% if state_attr(decision, 'command_error') %}
+          - Command error: {{ state_attr(decision, 'command_error') }}
+          {% endif %}
           {% endif %}
       - type: history-graph
         title: Recommendation and override history

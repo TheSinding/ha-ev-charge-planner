@@ -35,6 +35,12 @@ WRITER = {
 AMPS = {"unit_of_measurement": "A"}
 
 
+def report_home_connection(hass, battery):
+    hass.states.async_set(BATTERY, battery)
+    hass.states.async_set(LOCATION, "home")
+    hass.states.async_set(PLUG, "on")
+
+
 def report_writer_sample(hass, *, charging):
     for entity, state, attrs in (
         (BATTERY, "44", {}), (LOCATION, "home", {}), (PLUG, "on", {}),
@@ -380,7 +386,10 @@ async def test_writer_retries_stop_when_fresh_current_cannot_verify_zero_draw(ha
         async_fire_time_changed(hass, now)
         await hass.async_block_till_done()
         assert calls == [("stop", {})] * stop_count
-        assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "set_current"
+        attrs_at_retry = hass.states.get(DECISION).attributes
+        assert attrs_at_retry["last_confirmed_action"] == "set_current"
+        assert attrs_at_retry["command_error"] == ("stop: readback timed out" if elapsed == 30 else None)
+    assert "stop: readback timed out" in await render_dashboard_card(hass, "Current and safety")
 
     # Restoring only current is not enough: the latest stop still needs idle readback.
     hass.states.async_set(CURRENT, "6", {**AMPS, "phase_draw_a": [None, 0, None]})
@@ -389,6 +398,7 @@ async def test_writer_retries_stop_when_fresh_current_cannot_verify_zero_draw(ha
     hass.states.async_set(SESSION, "off")
     await hass.async_block_till_done()
     assert hass.states.get(DECISION).attributes["last_confirmed_action"] == "stop"
+    assert hass.states.get(DECISION).attributes["command_error"] is None
     assert calls == [("stop", {}), ("stop", {}), ("start", {})]
 
 
@@ -681,6 +691,8 @@ async def test_active_decision_only_offers_watchdog_continuation_for_running_ful
 
 async def test_dashboard_shows_armed_watchdog_without_a_controller(hass):
     hass.states.async_set("automation.fabia_stop_only_watchdog", "on")
+    assert "Watchdog: disabled" in await render_dashboard_card(hass, "Current and safety")
+    hass.states.async_set("input_boolean.fabia_watchdog_armed", "on")
     card = await render_dashboard_card(hass, "Current and safety")
     assert "Fabia telemetry unavailable" in card
     assert "Watchdog: armed" in card
@@ -727,6 +739,25 @@ async def test_active_command_availability_matches_sensor_dashboard_and_service_
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("active", [False, True], ids=["shadow", "bound-writer"])
+async def test_editing_or_clearing_routine_price_preserves_command_mode(hass, active):
+    calls = await install_writer_smoke(hass, active=active)
+    entry, = hass.config_entries.async_entries(DOMAIN)
+    for edits in ({"price_ceiling_dkk_per_kwh": 1.25}, {}):
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(form["flow_id"], edits)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        assert entry.options.get("price_ceiling_dkk_per_kwh") == edits.get("price_ceiling_dkk_per_kwh")
+        assert hass.states.get(DECISION).attributes["can_send_commands"] is active
+
+    calls.clear()
+    hass.states.async_set(VEHICLE_TARGET, "45")
+    await hass.async_block_till_done()
+    assert calls == ([("set_current", {"current_a": 6})] if active else [])
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.parametrize("options", [{}, {"writer": {**WRITER, "stop": WRITER["start"]}}],
                          ids=["binding-removed", "invalid-binding"])
 async def test_reloading_without_a_valid_writer_returns_to_read_only_shadow(hass, options):
@@ -752,6 +783,38 @@ async def test_reloading_without_a_valid_writer_returns_to_read_only_shadow(hass
     assert "SHADOW — hypothetical recommendations" in card
     assert "Charger commands: disabled" in card
     assert calls == [("set_target", {"target_percent": 45})]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("stale", [BATTERY, LOCATION, PLUG])
+async def test_reserve_only_shadow_waits_until_all_eligibility_reports_are_fresh(hass, freezer, stale):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    readings = {BATTERY: "44", LOCATION: "home", PLUG: "on"}
+    for entity, state in readings.items():
+        hass.states.async_set(entity, state)
+    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    await hass.config_entries.flow.async_configure(form["flow_id"], {
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
+    })
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).state == "would_charge_now"
+
+    freezer.move_to(start + timedelta(seconds=45))
+    for entity, state in readings.items():
+        if entity != stale:
+            hass.states.async_set(entity, state)
+    await hass.async_block_till_done()
+    now = start + timedelta(seconds=61)
+    freezer.move_to(now)
+    async_fire_time_changed(hass, now)
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).state == "would_wait"
+    assert stale in await render_dashboard_card(hass, "Current and safety")
+
+    hass.states.async_set(stale, readings[stale])  # Same value, new report.
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).state == "would_charge_now"
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -951,6 +1014,7 @@ async def test_shadow_solar_replans_from_fresh_meter_and_battery_reports(hass, f
         for seconds in (61, 120, 165, 181):
             now = start + timedelta(seconds=seconds)
             freezer.move_to(now)
+            report_home_connection(hass, "65")
             hass.states.async_set(GRID, "-1.8", {"unit_of_measurement": "kW"})
             hass.states.async_set(CHARGER, "0", {"unit_of_measurement": "W"})
             async_fire_time_changed(hass, now)
@@ -986,6 +1050,7 @@ async def test_shadow_solar_replans_from_fresh_meter_and_battery_reports(hass, f
             (303, "would_charge_solar"),
         ):
             freezer.move_to(start + timedelta(seconds=seconds))
+            report_home_connection(hass, "70")
             hass.states.async_set(GRID, "-1.8", {"unit_of_measurement": "kW"})
             hass.states.async_set(CHARGER, "0", {"unit_of_measurement": "W"})
             await hass.async_block_till_done()
@@ -993,6 +1058,7 @@ async def test_shadow_solar_replans_from_fresh_meter_and_battery_reports(hass, f
 
         now = start + timedelta(seconds=364)
         freezer.move_to(now)
+        report_home_connection(hass, "70")
         async_fire_time_changed(hass, now)
         await hass.async_block_till_done()
         decision = hass.states.get(DECISION)
@@ -1056,6 +1122,9 @@ async def test_shadow_full_by_starts_at_latest_safe_start_then_expires(hass, fre
             (start + timedelta(minutes=31), "would_charge_now", True),
             (deadline, "would_wait", None),
         ):
+            freezer.move_to(time - timedelta(seconds=1))
+            report_home_connection(hass, "80")
+            await hass.async_block_till_done()
             freezer.move_to(time)
             async_fire_time_changed(hass, time)
             await hass.async_block_till_done()
@@ -1114,6 +1183,7 @@ async def test_shadow_pause_warns_when_full_by_becomes_infeasible(
 
         now = start + timedelta(minutes=31)
         freezer.move_to(now)
+        report_home_connection(hass, "80")
         async_fire_time_changed(hass, now)
         await hass.async_block_till_done()
         decision = hass.states.get(DECISION)
@@ -1245,6 +1315,7 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
 
         now = start + timedelta(seconds=61)
         freezer.move_to(now)
+        report_home_connection(hass, "44")
         async_fire_time_changed(hass, now)
         await hass.async_block_till_done()
         decision = hass.states.get(DECISION)
@@ -1256,7 +1327,7 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
         assert "Charging policy: Battery is below the Minimum Charge Reserve." in card
         safety = await render_dashboard_card(hass, "Current and safety")
         assert "Applied current: Unavailable" in safety
-        assert f"Stale meter inputs: {GRID}" in safety and HOUSE_PHASES[1] in safety
+        assert f"Stale inputs: {GRID}" in safety and HOUSE_PHASES[1] in safety
 
         # Only restore charger power, so policy can see charging but amps remain stale.
         hass.states.async_set(CHARGER, "2800", {"unit_of_measurement": "W"})

@@ -53,6 +53,20 @@ def test_missing_prices_cannot_delay_charging_past_the_latest_safe_start():
     assert not at_start.price_coverage_complete
 
 
+def test_partial_prices_keep_cheap_windows_and_fill_only_uncovered_time():
+    slots = [GridPriceSlot(at(0), at(0.5), 1), GridPriceSlot(at(3), at(3.5), 2)]
+    plan = plan_departure(
+        Observations(80, True, True), DepartureRequest(100, at(4)), TIMING, NOW, slots,
+    )
+
+    assert plan.action == "charge_now"
+    assert plan.windows == (slots[0], GridPriceSlot(at(2), at(3), None), slots[1])
+    assert plan.predicted_finish == at(4)
+    assert not plan.deadline_infeasible
+    assert plan.estimated_grid_cost_dkk is None
+    assert not plan.price_coverage_complete
+
+
 @pytest.mark.parametrize(("home", "plugged", "action"), [
     (True, True, "charge_now"), (False, True, "wait"), (True, None, "wait"),
 ])

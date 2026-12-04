@@ -26,11 +26,11 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, MANUAL_OVERRIDE_CHANGED
-from .current import MIN_CURRENT_A, CurrentCaps, CurrentObservations, decide_current
+from .current import CurrentCaps, CurrentObservations, decide_current
 from .departure import DepartureRequest, DepartureTiming, plan_departure
 from .grid_price_sensor import FabiaGridPriceSensor
-from .grid_prices import GridPriceSlot
 from .planner import (
+    ROUTINE_CHARGE_TARGET,
     ManualOverride,
     Observations,
     ReservePolicy,
@@ -43,7 +43,6 @@ from .planner import (
 from .writer import ActiveWriter
 
 FULL_BY = "input_datetime.fabia_full_by"
-GRID_PRICES = "sensor.fabia_grid_prices"
 PAUSE_WARNING = "fabia_pause_deadline_infeasible"
 METER_MAX_AGE = timedelta(seconds=60)
 SCAN_INTERVAL = timedelta(minutes=15)
@@ -117,27 +116,23 @@ class FabiaDecisionSensor(SensorEntity):
         self._input_states: dict[str, tuple[State, datetime]] = {}
 
     async def async_added_to_hass(self):
-        inputs = [self._battery, self._location, self._plug]
+        self._telemetry_inputs = (
+            self._battery, self._location, self._plug, *self._power_inputs, *self._current_inputs,
+        )
+        if self._writer is not None:
+            self._telemetry_inputs += (self._writer.target_sensor, self._writer.session_sensor)
+            self.async_on_remove(self._writer.cancel)
+        inputs = list(self._telemetry_inputs)
         if self._departure_timing is not None:
-            inputs.extend((FULL_BY, GRID_PRICES))
+            inputs.append(FULL_BY)
             self.async_on_remove(self._cancel_departure_timer)
             self.async_on_remove(self._clear_pause_warning)
-        meter_inputs = [*self._power_inputs, *self._current_inputs]
-        if self._writer is not None:
-            meter_inputs.extend((
-                self._battery, self._location, self._plug,
-                self._writer.target_sensor, self._writer.session_sensor,
-            ))
-            inputs = [key for key in inputs if key not in meter_inputs]
-            self.async_on_remove(self._writer.cancel)
-        if meter_inputs:
-            inputs.extend(meter_inputs)
-            self.async_on_remove(
-                async_track_state_report_event(self.hass, meter_inputs, self._input_changed)
-            )
-            self.async_on_remove(
-                async_track_time_interval(self.hass, self._replan, timedelta(seconds=15))
-            )
+        self.async_on_remove(
+            async_track_state_report_event(self.hass, self._telemetry_inputs, self._input_changed)
+        )
+        self.async_on_remove(
+            async_track_time_interval(self.hass, self._replan, timedelta(seconds=15))
+        )
         self.async_on_remove(async_track_state_change_event(self.hass, inputs, self._input_changed))
         self._inputs = tuple(inputs)
         for entity_id in self._inputs:
@@ -258,15 +253,8 @@ class FabiaDecisionSensor(SensorEntity):
         if deadline <= now:
             return None, {}
 
-        prices = self._input_states.get(GRID_PRICES)
-        slots = (
-            [GridPriceSlot(datetime.fromisoformat(row["start"]), datetime.fromisoformat(row["end"]),
-                           row["price_dkk_per_kwh"])
-             for row in prices[0].attributes.get("slots", ())]
-            if prices and prices[0].state not in (STATE_UNAVAILABLE, STATE_UNKNOWN) else []
-        )
         plan = plan_departure(
-            observations, DepartureRequest(100, deadline), self._departure_timing, now, slots,
+            observations, DepartureRequest(100, deadline), self._departure_timing, now, self._prices.slots,
             manual_override=manual_override,
         )
         wake = [deadline]
@@ -304,15 +292,14 @@ class FabiaDecisionSensor(SensorEntity):
             persistent_notification.async_dismiss(self.hass, PAUSE_WARNING)
             self._warned_deadline = None
 
-    def _active_state(self, entity_id, now):
+    def _fresh_value(self, entity_id, now):
         return state.state if (state := self._fresh_state(entity_id, now)) else None
 
     def _refresh(self, now):
         solar_enabled = self._policy.solar is not None
 
         def read(entity_id):
-            return (self._read_state(entity_id) if self._writer is None
-                    else self._active_state(entity_id, now))
+            return self._fresh_value(entity_id, now)
 
         try:
             battery = float(read(self._battery))
@@ -349,7 +336,7 @@ class FabiaDecisionSensor(SensorEntity):
         else:
             plan = plan_reserve(
                 observations, self._policy, now=now.timestamp(), previous=self._previous,
-                solar_target_percent=departure.target_percent if departure else 80,
+                solar_target_percent=departure.target_percent if departure else ROUTINE_CHARGE_TARGET,
                 manual_override=manual_override,
             )
         self._previous = plan
@@ -380,17 +367,8 @@ class FabiaDecisionSensor(SensorEntity):
         current_inputs = self._read_current(now) if self._current_caps is not None else None
         if current_inputs is not None:
             previous = self._previous_current
-            applied = current_inputs.applied_current_a
-            if (
-                self._writer is not None and self._writer.pending == ("set_current", applied)
-                and previous is not None and previous.requested_current_a >= MIN_CURRENT_A
-                and applied is not None and previous.applied_current_a is not None
-                and MIN_CURRENT_A <= previous.applied_current_a < applied
-            ):
-                # Confirmed recovery becomes the baseline; wait for another full interval.
-                previous = replace(
-                    previous, requested_current_a=int(applied), recovery_since=now.timestamp(),
-                )
+            if self._writer is not None:
+                previous = self._writer.recovery_baseline(previous, current_inputs.applied_current_a, now)
             current = decide_current(
                 selected, current_inputs, self._current_caps, now=now.timestamp(), previous=previous,
                 require_recovery_readback=self._writer is not None,
@@ -414,7 +392,7 @@ class FabiaDecisionSensor(SensorEntity):
             "mode": "shadow",
             "can_send_commands": False,
             "minimum_charge_reserve_percent": self._policy.minimum_charge_reserve,
-            "routine_charge_target_percent": 80,
+            "routine_charge_target_percent": ROUTINE_CHARGE_TARGET,
             "manual_override": manual_override.value,
             "hypothetical": selected.hypothetical,
             "reason": selected.reason,
@@ -427,7 +405,7 @@ class FabiaDecisionSensor(SensorEntity):
             "charger_power_w": observations.charger_power_w,
             "house_phase_a": current_inputs.house_phase_a if current_inputs else None,
             "stale_meter_inputs": [
-                entity_id for entity_id in (*self._power_inputs, *self._current_inputs)
+                entity_id for entity_id in self._telemetry_inputs
                 if entity_id in self._input_states and self._fresh_state(entity_id, now) is None
             ],
             **departure_attributes,
@@ -474,9 +452,9 @@ class FabiaDecisionSensor(SensorEntity):
 
     def _apply_decision(self, now, observations, plan, current, measured, required_departure):
         writer = self._writer
-        running = {STATE_ON: True, STATE_OFF: False}.get(self._active_state(writer.session_sensor, now))
+        running = {STATE_ON: True, STATE_OFF: False}.get(self._fresh_value(writer.session_sensor, now))
         try:
-            target = float(self._active_state(writer.target_sensor, now))
+            target = float(self._fresh_value(writer.target_sensor, now))
         except (ValueError, TypeError):
             target = None
         if target is not None and not 0 <= target <= 100:
@@ -496,40 +474,25 @@ class FabiaDecisionSensor(SensorEntity):
             and current.requested_current_a > 0 and running is not None and target is not None
             and (running or not drawing)
         )
-        writer.observe(target, limit, running, no_draw, self._input_states.get(writer.session_sensor))
-        if eligible and writer.pending == ("start", True):
-            eligible = target == plan.target_percent and limit == current.requested_current_a
-        if eligible and running and writer.pending:
-            # The pending current may take effect before the next applied-limit report.
-            action, expected = writer.pending
-            if action == "set_current" and expected > current.requested_current_a:
-                eligible = False
-            elif limit > current.requested_current_a:
-                # Wait only for a matching reduction, and only until readback is due.
-                eligible = writer.can_wait_for_reduction(now, current.requested_current_a)
-        command = writer.command(
+        command, eligible_to_charge = writer.reconcile(
             now, eligible=eligible, running=running, target=target, limit=limit,
-            desired_target=plan.target_percent,
-            desired_limit=current.requested_current_a, drawing=drawing,
-        )
-        stopping = (
-            writer.stop_required or writer.stop_requested_at is not None
-            or (command is not None and command[0] == "stop")
+            desired_target=plan.target_percent, desired_limit=current.requested_current_a,
+            drawing=drawing, no_draw=no_draw, session_sample=self._input_states.get(writer.session_sensor),
         )
         charge_kind = None
-        if eligible and not stopping and target == plan.target_percent:
+        if eligible_to_charge and target == plan.target_percent:
             if plan.action in ("charge_solar", "continue_solar"):
                 charge_kind = "solar"
             else:
                 charge_kind = "required_departure" if required_departure else "grid"
-        self._attr_native_value = "pause" if stopping else current.action
+        self._attr_native_value = "pause" if writer.stopping else current.action
         self._attr_extra_state_attributes.update(
             mode="active", hypothetical=False, heartbeat=now.isoformat(),
             can_send_commands=available,
             charge_kind=charge_kind,
             watchdog_required_running=(
                 charge_kind == "required_departure" and running is True and drawing_on_phases
-                and command is None and writer.pending is None and writer.task is None
+                and command is None and writer.settled
             ),
             last_applied_limit_a=writer.last_applied_limit_a,
             last_confirmed_action=writer.last_confirmed_action,

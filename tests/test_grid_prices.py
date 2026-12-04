@@ -5,6 +5,7 @@ from homeassistant.components.nordpool.services import SERVICE_GET_PRICES_SCHEMA
 from homeassistant.core import ServiceRegistry, SupportsResponse
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
@@ -320,6 +321,12 @@ async def test_shadow_routine_options_publish_a_priced_window_without_actuation(
         assert decision.attributes["price_coverage_complete"] is False
         assert decision.attributes["predicted_finish"] is None
 
+        freezer.move_to("2026-12-03T08:09:59Z")
+        hass.states.async_set("sensor.battery", "65")
+        hass.states.async_set("binary_sensor.home", "on")
+        hass.states.async_set("binary_sensor.plug", "on")
+        await hass.async_block_till_done()
+        assert hass.states.get(decision_entity).state == "would_wait"
         freezer.move_to("2026-12-03T08:10:00Z")
         async_fire_time_changed(hass, dt_util.utcnow())
         await hass.async_block_till_done()
@@ -362,6 +369,9 @@ async def test_shadow_routine_pause_keeps_future_grid_schedule_visible(hass, fre
             hass.states.async_set("sensor.grid_power", "unavailable")
         elif grid_reading == "stale":
             freezer.move_to("2026-12-03T08:01:01Z")
+            hass.states.async_set("sensor.battery", "77.5")
+            hass.states.async_set("binary_sensor.home", "on")
+            hass.states.async_set("binary_sensor.plug", "on")
             hass.states.async_set("sensor.charger_power", "4100", {"unit_of_measurement": "W"})
             async_fire_time_changed(hass, dt_util.utcnow())
         await hass.async_block_till_done()
@@ -398,12 +408,11 @@ async def test_shadow_full_by_uses_published_grid_slots_without_charger_calls(ha
     assert await async_setup_component(hass, "input_datetime", {"input_datetime": {
         "fabia_full_by": {"has_date": True, "has_time": True, "initial": "2026-12-03T10:30:00+00:00"},
     }})
-    await install(hass, {
-        "2026-12-03": [
-            spot("2026-12-03T08:00:00Z", "2026-12-03T09:00:00Z", 1500),
-            spot("2026-12-03T09:00:00Z", "2026-12-03T10:00:00Z", -1000),
-        ],
-    }, options={
+    published = {"2026-12-03": [
+        spot("2026-12-03T08:00:00Z", "2026-12-03T09:00:00Z", 1500),
+        spot("2026-12-03T09:00:00Z", "2026-12-03T10:00:00Z", -1000),
+    ]}
+    await install(hass, published, options={
         "departure_wall_kwh_per_percent": 0.5,
         "departure_conservative_kw": 5,
         "departure_finish_allowance_minutes": 30,
@@ -416,3 +425,23 @@ async def test_shadow_full_by_uses_published_grid_slots_without_charger_calls(ha
     }]
     assert decision.attributes["estimated_grid_cost_dkk"] == -3.125
     assert decision.attributes["price_coverage_complete"] is True
+
+    # A display rename must not disconnect Full by from later price updates.
+    renamed = "sensor.upcoming_dk1"
+    er.async_get(hass).async_update_entity(GRID, new_entity_id=renamed)
+    await hass.async_block_till_done()
+    published["2026-12-03"][0]["price"] = -1500
+    assert await async_setup_component(hass, "homeassistant", {})
+    actual_call = hass.services.async_call
+
+    async def read_only(registry, domain, service, *args, **kwargs):
+        assert (domain, service) == ("nordpool", ACTION)
+        return await actual_call(domain, service, *args, **kwargs)
+
+    with patch.object(ServiceRegistry, "async_call", read_only):
+        await actual_call("homeassistant", "update_entity", {"entity_id": renamed}, blocking=True)
+        await hass.async_block_till_done()
+    decision = hass.states.get("sensor.fabia_charge_decision")
+    assert decision.state == "would_charge_now"
+    assert decision.attributes["departure_windows"][0]["start"] == "2026-12-03T08:00:00+00:00"
+    assert decision.attributes["estimated_grid_cost_dkk"] == -6.25

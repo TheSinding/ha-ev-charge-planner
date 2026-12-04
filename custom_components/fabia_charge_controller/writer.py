@@ -2,15 +2,19 @@
 
 import asyncio
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import timedelta
 import logging
 
 from homeassistant.core import valid_entity_id
 
+from .current import MIN_CURRENT_A
+
 _LOGGER = logging.getLogger(__name__)
 ACTIONS = ("set_target", "set_current", "start", "stop")
 COMMAND_TIMEOUT = 10
 REDUCTION_READBACK_TIMEOUT = timedelta(seconds=30)
+STOP_READBACK_TIMEOUT = timedelta(seconds=30)
 
 
 class ActiveWriter:
@@ -49,7 +53,44 @@ class ActiveWriter:
     def available(self, hass):
         return all(hass.services.has_service("script", name) for name in self.services.values())
 
-    def observe(self, target, limit, running, no_draw, session_sample):
+    @property
+    def stopping(self):
+        return self.stop_required or self.stop_requested_at is not None
+
+    @property
+    def settled(self):
+        return self.pending is None and self.task is None
+
+    def recovery_baseline(self, previous, applied, now):
+        if (
+            self.pending == ("set_current", applied) and previous is not None
+            and previous.requested_current_a >= MIN_CURRENT_A
+            and applied is not None and previous.applied_current_a is not None
+            and MIN_CURRENT_A <= previous.applied_current_a < applied
+        ):
+            # Confirmed recovery becomes the baseline; wait another full interval.
+            return replace(previous, requested_current_a=int(applied), recovery_since=now.timestamp())
+        return previous
+
+    def reconcile(self, now, *, eligible, running, target, limit, desired_target, desired_limit,
+                  drawing, no_draw, session_sample):
+        self._observe(target, limit, running, no_draw, session_sample)
+        if eligible and self.pending == ("start", True):
+            eligible = target == desired_target and limit == desired_limit
+        if eligible and running and self.pending:
+            # The pending current may take effect before the next applied-limit report.
+            action, expected = self.pending
+            if action == "set_current" and expected > desired_limit:
+                eligible = False
+            elif limit > desired_limit:
+                eligible = self._can_wait_for_reduction(now, desired_limit)
+        command = self._next_command(
+            now, eligible=eligible, running=running, target=target, limit=limit,
+            desired_target=desired_target, desired_limit=desired_limit, drawing=drawing,
+        )
+        return command, eligible and not self.stopping
+
+    def _observe(self, target, limit, running, no_draw, session_sample):
         if running is not None:
             self.was_running = running
         if limit is not None:
@@ -70,7 +111,7 @@ class ActiveWriter:
             self.last_confirmed_action = "stop"
             self.command_error = None
 
-    def can_wait_for_reduction(self, now, desired_limit):
+    def _can_wait_for_reduction(self, now, desired_limit):
         if self.pending != ("set_current", desired_limit):
             return False
         if now - self.pending_since >= REDUCTION_READBACK_TIMEOUT:
@@ -79,18 +120,21 @@ class ActiveWriter:
             return False
         return True
 
-    def command(self, now, *, eligible, running, target, limit, desired_target, desired_limit, drawing):
+    def _next_command(self, now, *, eligible, running, target, limit, desired_target, desired_limit, drawing):
         session_possible = self.was_running or drawing or self.pending == ("start", True)
         if not eligible and session_possible and self.stop_requested_at is None:
             # Preserve the stop intent if an in-flight call delays dispatch.
             self.stop_required = True
         if self.task is not None:
             return None
-        if self.stop_required or self.stop_requested_at is not None:
-            if (self.stop_requested_at is None
-                    or now - self.stop_requested_at >= timedelta(seconds=30)):
-                return "stop", None
-            return None
+        if self.stopping:
+            if self.stop_requested_at is not None:
+                if now - self.stop_requested_at < STOP_READBACK_TIMEOUT:
+                    return None
+                if not (self.command_error or "").startswith("stop:"):
+                    self.command_error = "stop: readback timed out"
+                    _LOGGER.error("Fabia command not confirmed: %s", self.command_error)
+            return "stop", None
         if not eligible:
             return None
         if self.pending is not None:

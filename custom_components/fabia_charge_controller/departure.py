@@ -126,10 +126,15 @@ def plan_departure(
             remaining -= used
     reason = "Required Full Departure uses the cheapest adequate known grid slots."
     if remaining:
-        remaining = duration - reserve_duration
-        start = max(reserve_end, cutoff - remaining)
-        windows = immediate + _continuous_windows(start, start + remaining, known)
-        reason = "Not enough known prices; plan to charge by the latest safe start."
+        # Every known interval after the immediate charge is already selected.
+        for gap in reversed(_continuous_windows(reserve_end, horizon_end, known)):
+            if gap.price_dkk_per_kwh is None:
+                used = min(remaining, gap.end - gap.start)
+                windows.append(GridPriceSlot(gap.end - used, gap.end, None))
+                remaining -= used
+                if not remaining:
+                    break
+        reason = "Not enough known prices; schedule the remaining time before the deadline."
     if charge_now:
         reason = "Manual Override: Charge now for Required Full Departure."
     elif immediate:

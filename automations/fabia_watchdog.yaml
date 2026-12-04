@@ -1,7 +1,6 @@
 # Standalone native HA automation, not installed or enabled by the integration.
 id: fabia_stop_only_watchdog
 alias: Fabia Stop-only Watchdog
-initial_state: false
 mode: single
 max_exceeded: silent
 triggers:
@@ -18,13 +17,16 @@ variables:
     equipment_cap_a: null
     vehicle_cap_a: null
     stop_script: script.fabia_watchdog_stop
-conditions:
+actions:
+  # The automation switch may restore on; only the separate operator gate grants authority.
+  - condition: state
+    entity_id: input_boolean.fabia_watchdog_armed
+    state: "on"
   - condition: template
     value_template: >-
       {% set heartbeat = as_timestamp(state_attr(inputs.decision, 'heartbeat'), none) %}
       {{ not (state_attr(inputs.decision, 'mode') == 'active' and heartbeat is not none
               and 0 <= as_timestamp(now()) - heartbeat <= 30) }}
-actions:
   - condition: not
     conditions:
       - condition: template
@@ -99,12 +101,14 @@ actions:
           {% endif %}
           {{ check.safe and check.drawing }}
   - variables:
-      stop_sent_at: 0
+      # Keep the first stop as the readback boundary; the delay paces retries.
+      stop_sent_at: "{{ as_timestamp(now()) }}"
       stopped: false
   - repeat:
+      while:
+        - condition: template
+          value_template: "{{ not stopped and is_state('input_boolean.fabia_watchdog_armed', 'on') }}"
       sequence:
-        - variables:
-            stop_sent_at: "{{ as_timestamp(now()) }}"
         # Do not let a stuck stop script block the independent readback deadline.
         - if:
             - condition: template
@@ -128,6 +132,3 @@ actions:
                 message: >-
                   The watchdog could not confirm charging stopped after loss of the controller
                   heartbeat. Check Fabia, the charger, the stop script and local telemetry.
-      until:
-        - condition: template
-          value_template: "{{ stopped }}"
