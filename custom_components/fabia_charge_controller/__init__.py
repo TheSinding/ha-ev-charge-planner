@@ -1,8 +1,6 @@
-"""Fabia Charge Controller: shadow recommendations only."""
+"""Fabia Charge Controller: shadow recommendations by default."""
 
 from typing import TYPE_CHECKING
-
-from .planner import ManualOverride
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -17,8 +15,8 @@ CURRENT_CAP_KEYS = ("equipment_cap_a", "vehicle_cap_a", "max_phase_voltage_v")
 
 
 async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool:
-    """Set up the shadow control and read-only decision sensor."""
-    entry.runtime_data = ManualOverride.AUTOMATIC
+    """Set up the Manual Override and decision sensor."""
+    entry.runtime_data = None  # The select restores the override before writes are allowed.
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

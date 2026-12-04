@@ -47,6 +47,7 @@ def decide_current(
     *,
     now: float,
     previous: CurrentDecision | None = None,
+    require_recovery_readback: bool = False,
 ) -> CurrentDecision:
     """Apply electrical and solar limits to a policy plan; stale inputs are None."""
     applied = observations.applied_current_a
@@ -103,6 +104,17 @@ def decide_current(
     since = None
     if previous and previous.requested_current_a >= MIN_CURRENT_A:
         baseline = previous.requested_current_a
+        if require_recovery_readback and applied < baseline:
+            if (
+                previous.binding_constraint == "recovery_rate"
+                and previous.recovery_since is not None and now >= previous.recovery_since
+                and previous.applied_current_a is not None and applied >= previous.applied_current_a
+                and max(house) < RECOVER_BELOW_A and requested >= baseline
+            ):
+                # Keep the same safe step even across partial readback, without compounding it.
+                return CurrentDecision(plan.action, baseline, applied, "recovery_rate",
+                                       previous.recovery_since)
+            baseline = floor(applied)
         if previous.applied_current_a is not None and applied < previous.applied_current_a:
             baseline = min(baseline, floor(applied))
         else:
