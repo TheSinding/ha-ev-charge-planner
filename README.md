@@ -1,11 +1,11 @@
-# Fabia Charge Controller
+# EV Charge Planner
 
 A Home Assistant custom integration for Fabia’s 45% Minimum Charge Reserve, Solar Surplus or price-limited grid charging toward the 80% Routine Charge Target, and one-off Required Full Departures. A normal installation is read-only: it publishes hypothetical decisions and leaves existing automations alone. The local test suite separately exercises an explicitly bound writer with simulated services. No charger scripts or activation control ship with the normal install. Do not wire automations to the recommendation sensor during shadow rollout.
 
 ## Install and configure
 
-1. In HACS, add the GitHub repository containing this integration as a custom repository in the **Integration** category. Download **Fabia Charge Controller**, then restart Home Assistant. For a local checkout, instead copy `custom_components/fabia_charge_controller/` into HA’s `config/custom_components/` and restart. The declared minimum HA version is 2026.2.3.
-2. Go to **Settings → Devices & services → Add integration → Fabia Charge Controller**. Select these three required entities:
+1. In HACS, add the GitHub repository containing this integration as a custom repository in the **Integration** category. Download **EV Charge Planner**, then restart Home Assistant. For a local checkout, instead copy `custom_components/fabia_charge_controller/` into HA’s `config/custom_components/` and restart. The declared minimum HA version is 2026.2.3.
+2. Go to **Settings → Devices & services → Add integration → EV Charge Planner**. Select these three required entities:
 
    | Input | State expected |
    | --- | --- |

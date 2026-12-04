@@ -1,6 +1,6 @@
 {
   "domain": "fabia_charge_controller",
-  "name": "Fabia Charge Controller",
+  "name": "EV Charge Planner",
   "codeowners": ["@TheSinding"],
   "config_flow": true,
   "dependencies": ["persistent_notification"],

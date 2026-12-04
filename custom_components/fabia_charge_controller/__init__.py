@@ -1,4 +1,4 @@
-"""Fabia Charge Controller: shadow recommendations by default."""
+"""EV Charge Planner: shadow recommendations by default."""
 
 from typing import TYPE_CHECKING
 

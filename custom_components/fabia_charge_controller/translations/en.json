@@ -25,7 +25,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Fabia Charge Controller (shadow mode)",
+        "title": "EV Charge Planner (shadow mode)",
         "description": "Choose existing entities. The controller only reports hypothetical decisions. For routine Solar Surplus, fill in both power sensors and both calibration values. Set only Fabia charging power to recognize an ongoing session without solar planning. For current recommendations, fill in all seven current fields or leave them blank.",
         "data": {
           "battery": "Battery level (percent)",
