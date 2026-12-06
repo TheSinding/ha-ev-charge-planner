@@ -15,9 +15,12 @@ CURRENT_CAP_KEYS = ("equipment_cap_a", "vehicle_cap_a", "max_phase_voltage_v")
 
 
 async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool:
-    """Set up the Manual Override and decision sensor."""
+    """Set up the Manual Override, decision sensor and sidebar dashboard."""
+    from .dashboard import async_register_dashboard
+
     entry.runtime_data = None  # The select restores the override before writes are allowed.
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    async_register_dashboard(hass, entry)
     return True
 
 

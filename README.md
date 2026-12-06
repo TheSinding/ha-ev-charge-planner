@@ -79,7 +79,9 @@ Use `select.fabia_manual_override` to choose **Automatic**, **Charge now**, or *
 
 ## Diagnostic dashboard
 
-[`dashboards/fabia.yaml`](dashboards/fabia.yaml) is a native Home Assistant dashboard. For a separately approved shadow rollout, create a new dashboard in **Settings → Dashboards**, open its **Raw configuration editor**, and paste the YAML. It uses the entity IDs documented above; if you renamed any, update the card rows and template references. If you did not set up Full by, omit its optional entity row. The dashboard reuses the Manual Override select, Full by helper, and integration options; it has no charger actuator buttons and does not enable writes or a watchdog.
+After setting up the integration, open **EV Charge Planner** in the Home Assistant sidebar. The [bundled native dashboard](custom_components/ev_charge_planner/dashboard.yaml) appears automatically at `/ev-charge-planner` and is removed when you remove the integration. No separate dashboard setup, add-on, or YAML paste is required. If that path is already claimed, the integration leaves the existing panel untouched and logs a warning.
+
+The bundled view uses the default entity IDs documented above. If you renamed them or want to customize the cards, create a separate dashboard from the bundled YAML. The dashboard reuses the Manual Override select, Full by helper, and integration options; it has no charger actuator buttons and does not enable writes or the watchdog.
 
 For the shadow pilot:
 

@@ -1,10 +1,11 @@
 {
   "domain": "ev_charge_planner",
   "name": "EV Charge Planner",
+  "after_dependencies": ["lovelace"],
   "codeowners": ["@TheSinding"],
   "config_flow": true,
   "dependencies": ["persistent_notification"],
-  "documentation": "https://github.com/TheSinding/charge-controller#readme",
+  "documentation": "https://github.com/TheSinding/ha-ev-charge-planner#readme",
   "integration_type": "service",
   "iot_class": "calculated",
   "version": "0.1.0"
