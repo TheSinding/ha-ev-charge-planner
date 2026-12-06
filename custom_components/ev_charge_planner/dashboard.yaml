@@ -1,16 +1,16 @@
 title: EV Charge Planner
 views:
-  - title: Fabia
-    path: fabia
+  - title: Charging
+    path: charging
     cards:
       - type: markdown
         title: Decision now
         content: |
-          {% set decision = 'sensor.fabia_charge_decision' %}
+          {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
           {% set mode = state_attr(decision, 'mode') %}
           {% set writes = state_attr(decision, 'can_send_commands') %}
           {% if not has_value(decision) %}
-          **Fabia decision unavailable.**
+          **EV decision unavailable.**
           {% else %}
           {% if mode == 'shadow' %}
           **SHADOW — hypothetical recommendations**
@@ -39,16 +39,65 @@ views:
         title: Planning controls
         show_header_toggle: false
         entities:
-          - entity: select.fabia_manual_override
-          - entity: input_datetime.fabia_full_by
+          - entity: select.ev_charge_planner_manual_override
+          - entity: input_datetime.ev_charge_planner_full_by
             name: Full by (optional)
           - type: weblink
-            name: Edit routine grid price ceiling in Fabia integration options
+            name: Edit routine grid price ceiling in EV Charge Planner integration options
             url: /config/integrations
+      - type: markdown
+        title: Grid price preview
+        content: |
+          {% set prices = 'sensor.ev_charge_planner_grid_prices' %}
+          {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
+          {% set window = state_attr(prices, 'preview_window') %}
+          {% set ceiling = state_attr(prices, 'routine_price_ceiling_dkk_per_kwh') %}
+          {% set known = state_attr(prices, 'slots') | default([], true) | rejectattr('price_dkk_per_kwh', 'none') | list %}
+          {% macro local_time(value) -%}
+            {{ (as_datetime(value) | as_local).strftime('%d %b %H:%M %Z') }}
+          {%- endmacro %}
+          {% if window %}
+          **{{ 'Cheapest window preview (no routine price ceiling)' if ceiling is none else 'Cheapest window within the routine price ceiling' }}**
+
+          {{ local_time(window.start) }} → {{ local_time(window.end) }} · {{ '%g' | format(window.price_dkk_per_kwh) }} DKK/kWh
+
+          {% set battery = state_attr(decision, 'battery_percent') %}
+          {% if state_attr(decision, 'at_home') is sameas true and state_attr(decision, 'plugged_in') is sameas false and battery is number
+                and state_attr(decision, 'minimum_charge_reserve_percent') <= battery < state_attr(decision, 'routine_charge_target_percent') %}
+          {% if now() < as_datetime(window.start) %}
+          **Plug in before {{ local_time(window.start) }}** to be connected for this window.
+          {% elif now() < as_datetime(window.end) %}
+          **The cheap window is open until {{ local_time(window.end) }}.** Plug in to be connected for the rest of it.
+          {% endif %}
+          {% endif %}
+          {% elif not known %}
+          **No known future prices.** Check the configured sensor or wait for publication.
+          {% else %}
+          **No known future slot meets the routine price ceiling.**
+          {% endif %}
+
+          Informational only — not a charging plan or start recommendation.
+
+          {% if known %}
+          {% set values = known | map(attribute='price_dkk_per_kwh') | list %}
+          {% set low = values | min %}
+          {% set high = values | max %}
+          {% set gaps = state_attr(prices, 'gaps') or [] %}
+          **Price timeline** (relative prices, left to right; gaps compressed)
+
+          `▁` lower · `▄` mid · `█` higher · `−` negative · `◆` preview window · `·` missing
+
+          {% for row in ((known + gaps) | sort(attribute='start') | batch(16)) %}
+          - {{ local_time(row[0].start) }} → {{ local_time(row[-1].end) }}: `{% for segment in row -%}
+            {%- set price = segment.price_dkk_per_kwh | default(none) -%}
+            {{ '·' if price is none else '◆' if window and window.start <= segment.start < window.end else '−' if price < 0 else '▄' if low == high else '▁' if price <= (2 * (low / 3) + high / 3) else '█' if price >= (low / 3 + 2 * (high / 3)) else '▄' }}
+          {%- endfor %}`
+          {% endfor %}
+          {% endif %}
       - type: markdown
         title: Upcoming plan
         content: |
-          {% set decision = 'sensor.fabia_charge_decision' %}
+          {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
           {% macro local_time(value) -%}
             {{ (as_datetime(value) | as_local).strftime('%Y-%m-%d %H:%M %Z') if value else 'Unavailable' }}
           {%- endmacro %}
@@ -56,7 +105,7 @@ views:
             {{ ('%.2f' | format(value)) ~ ' ' ~ unit if value is number else missing }}
           {%- endmacro %}
           {% if not has_value(decision) %}
-          **Fabia plan unavailable.**
+          **EV plan unavailable.**
           {% else %}
           {% if state_attr(decision, 'mode') == 'shadow' %}
           **SHADOW — all windows and estimates are hypothetical.**
@@ -98,8 +147,8 @@ views:
           {% endif %}
 
           **Unavailable price intervals (published price horizon)**
-          {% if has_value('sensor.fabia_grid_prices') %}
-          {% for gap in state_attr('sensor.fabia_grid_prices', 'gaps') or [] %}
+          {% if has_value('sensor.ev_charge_planner_grid_prices') %}
+          {% for gap in state_attr('sensor.ev_charge_planner_grid_prices', 'gaps') or [] %}
           - {{ local_time(gap.start) }} → {{ local_time(gap.end) }}
           {% else %}
           No price gaps in the published horizon.
@@ -110,7 +159,7 @@ views:
       - type: markdown
         title: Current and safety
         content: |
-          {% set decision = 'sensor.fabia_charge_decision' %}
+          {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
           {% macro reading(value, unit) -%}
             {{ ('%g' | format(value)) ~ unit if value is number else 'Unavailable' }}
           {%- endmacro %}
@@ -119,15 +168,15 @@ views:
           {%- endmacro %}
           {% set shadow = state_attr(decision, 'mode') == 'shadow' %}
           {% set fallback = 'Not applicable in shadow' if shadow else 'Unavailable' %}
-          {% set watchdog = states('automation.fabia_stop_only_watchdog') %}
+          {% set watchdog = states('automation.ev_charge_planner_stop_only_watchdog') %}
           {% set heartbeat = state_attr(decision, 'heartbeat') %}
           {% set reported = as_timestamp(heartbeat, none) %}
           {% set heartbeat_status = 'fresh' if reported is not none and 0 <= as_timestamp(now()) - reported <= 30 else 'expired or invalid' %}
           - Heartbeat: {{ fallback if reported is none else heartbeat_status ~ ' (' ~ heartbeat ~ ')' }}
-          {% set armed = watchdog == 'on' and is_state('input_boolean.fabia_watchdog_armed', 'on') %}
+          {% set armed = watchdog == 'on' and is_state('input_boolean.ev_charge_planner_watchdog_armed', 'on') %}
           - Watchdog: {{ 'armed' if armed else 'disabled' if watchdog in ['on', 'off'] else fallback }}
           {% if not has_value(decision) %}
-          **Fabia telemetry unavailable.**
+          **EV telemetry unavailable.**
           {% else %}
           {% set phases = state_attr(decision, 'house_phase_a') or [none, none, none] %}
           {% set stale = state_attr(decision, 'stale_meter_inputs') or [] %}
@@ -156,11 +205,11 @@ views:
         title: Recommendation and override history
         hours_to_show: 24
         entities:
-          - sensor.fabia_charge_decision
-          - select.fabia_manual_override
+          - sensor.ev_charge_planner_charge_decision
+          - select.ev_charge_planner_manual_override
       - type: logbook
         title: Decision transitions
         hours_to_show: 24
         entities:
-          - sensor.fabia_charge_decision
-          - select.fabia_manual_override
+          - sensor.ev_charge_planner_charge_decision
+          - select.ev_charge_planner_manual_override

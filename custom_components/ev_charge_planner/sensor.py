@@ -25,10 +25,11 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, MANUAL_OVERRIDE_CHANGED
+from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, MANUAL_OVERRIDE_CHANGED, price_source
 from .current import CurrentCaps, CurrentObservations, decide_current
 from .departure import DepartureRequest, DepartureTiming, plan_departure
-from .grid_price_sensor import FabiaGridPriceSensor
+from .grid_price_sensor import GridPriceSensor
+from .migration import full_by_entities
 from .planner import (
     ROUTINE_CHARGE_TARGET,
     ManualOverride,
@@ -42,10 +43,8 @@ from .planner import (
 )
 from .writer import ActiveWriter
 
-FULL_BY = "input_datetime.fabia_full_by"
-PAUSE_WARNING = "fabia_pause_deadline_infeasible"
+PAUSE_WARNING = "ev_charge_planner_pause_deadline_infeasible"
 METER_MAX_AGE = timedelta(seconds=60)
-SCAN_INTERVAL = timedelta(minutes=15)
 
 SAFETY_PAUSE_REASONS = {
     "unverified_current": "Current telemetry is unverified.",
@@ -59,44 +58,43 @@ SAFETY_PAUSE_REASONS = {
 
 async def async_setup_entry(hass, entry, async_add_entities):
     """Add the shadow decision and grid price sensors."""
-    prices = FabiaGridPriceSensor()
-    async_add_entities([FabiaDecisionSensor(entry, prices)])
-    async_add_entities([prices], update_before_add=True)
+    prices = GridPriceSensor(price_source(entry), entry.options.get("price_ceiling_dkk_per_kwh"))
+    async_add_entities([prices, DecisionSensor(entry, prices)])
 
 
-class FabiaDecisionSensor(SensorEntity):
+class DecisionSensor(SensorEntity):
     """Replan from HA state; only an explicitly bound writer can actuate."""
 
-    _attr_name = "Fabia Charge Decision"
-    _attr_unique_id = "fabia_charge_decision"
+    _attr_name = "EV Charge Planner Charge Decision"
+    _attr_unique_id = "ev_charge_planner_charge_decision"
     _attr_should_poll = False
 
     def __init__(self, entry, prices):
         self._entry = entry
-        entity_ids, options = entry.data, entry.options
+        options = entry.options
         self._prices = prices
         self._routine_policy = RoutineGridPolicy(
             options.get("price_ceiling_dkk_per_kwh"), options.get("wall_kwh_per_percent")
         )
         self._cancel_window_update = None
-        self._battery = entity_ids["battery"]
-        self._location = entity_ids["at_home"]
-        self._plug = entity_ids["plugged_in"]
-        self._grid_power = entity_ids.get("grid_power")
-        self._charger_power = entity_ids.get("charger_power")
+        self._battery = entry.data["battery"]
+        self._location = entry.data["at_home"]
+        self._plug = entry.data["plugged_in"]
+        self._grid_power = options.get("grid_power")
+        self._charger_power = options.get("charger_power")
         solar = (
-            SolarPolicy(entity_ids["minimum_surplus_w"], entity_ids["wall_kwh_per_percent"])
+            SolarPolicy(options["minimum_surplus_w"], options["solar_wall_kwh_per_percent"])
             if self._grid_power and self._charger_power
             else None
         )
         self._policy = ReservePolicy(solar=solar)
         self._power_inputs = tuple(key for key in (self._grid_power, self._charger_power) if key)
         self._current_inputs = (
-            tuple(entity_ids[key] for key in CURRENT_ENTITY_KEYS)
-            if "charger_current" in entity_ids else ()
+            tuple(options[key] for key in CURRENT_ENTITY_KEYS)
+            if "charger_current" in options else ()
         )
         self._current_caps = (
-            CurrentCaps(*(entity_ids[key] for key in CURRENT_CAP_KEYS))
+            CurrentCaps(*(options[key] for key in CURRENT_CAP_KEYS))
             if self._current_inputs else None
         )
         self._writer = (
@@ -106,6 +104,7 @@ class FabiaDecisionSensor(SensorEntity):
         self._previous_current = None
         self._departure_timer = None
         self._warned_deadline = None
+        self._departure_inputs = full_by_entities(entry)
         self._departure_timing = (
             DepartureTiming(
                 options["departure_wall_kwh_per_percent"],
@@ -124,7 +123,7 @@ class FabiaDecisionSensor(SensorEntity):
             self.async_on_remove(self._writer.cancel)
         inputs = list(self._telemetry_inputs)
         if self._departure_timing is not None:
-            inputs.append(FULL_BY)
+            inputs.extend(self._departure_inputs)
             self.async_on_remove(self._cancel_departure_timer)
             self.async_on_remove(self._clear_pause_warning)
         self.async_on_remove(
@@ -240,7 +239,7 @@ class FabiaDecisionSensor(SensorEntity):
 
     def _plan_full_by(self, observations, now, manual_override):
         self._cancel_departure_timer()
-        sample = self._input_states.get(FULL_BY)
+        sample = next((self._input_states[key] for key in self._departure_inputs if key in self._input_states), None)
         if not sample or sample[0].state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             return None, {}
         attrs = sample[0].attributes
@@ -356,7 +355,7 @@ class FabiaDecisionSensor(SensorEntity):
                     self.hass,
                     "Pause is still active and the Required Full Departure is now estimated to be "
                     "infeasible. Choose Automatic to return charging decisions to the planner.",
-                    title="Fabia: Required Full Departure at risk",
+                    title="EV Charge Planner: Required Full Departure at risk",
                     notification_id=PAUSE_WARNING,
                 )
                 self._warned_deadline = deadline
@@ -509,6 +508,7 @@ class FabiaDecisionSensor(SensorEntity):
             if command[0] != "stop" and (
                 dt_util.utcnow() - now > timedelta(seconds=1)
                 or decision["manual_override"] != self._entry.runtime_data
+                or not self._prices.source_is_current
                 or any(self.hass.states.get(key) is not self._input_states.get(key, (None,))[0]
                        for key in self._inputs)
             ):

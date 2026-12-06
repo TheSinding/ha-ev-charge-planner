@@ -19,10 +19,10 @@ def test_44_percent_at_home_and_plugged_in_would_charge_now():
 @pytest.mark.parametrize(
     ("at_home", "plugged_in", "reason"),
     [
-        (False, True, "Fabia is away from home."),
-        (True, False, "Fabia is unplugged."),
-        (None, True, "Fabia's location is unverified."),
-        (True, None, "Fabia's plug connection is unverified."),
+        (False, True, "The car is away from home."),
+        (True, False, "The car is unplugged."),
+        (None, True, "The car's location is unverified."),
+        (True, None, "The car's plug connection is unverified."),
     ],
 )
 def test_reserve_waits_without_a_verified_home_connection(
@@ -38,10 +38,10 @@ def test_reserve_waits_without_a_verified_home_connection(
 @pytest.mark.parametrize(
     ("battery_percent", "reason"),
     [
-        (None, "Fabia's battery level is unverified."),
-        (float("nan"), "Fabia's battery level is unverified."),
-        (-1, "Fabia's battery level is unverified."),
-        (101, "Fabia's battery level is unverified."),
+        (None, "The car's battery level is unverified."),
+        (float("nan"), "The car's battery level is unverified."),
+        (-1, "The car's battery level is unverified."),
+        (101, "The car's battery level is unverified."),
         (45, "Minimum Charge Reserve is met."),
         (80, "Minimum Charge Reserve is met."),
     ],

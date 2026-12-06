@@ -1,5 +1,7 @@
 # EV Charge Planner for Home Assistant
 
+> Historical spec. See the [current price input and preview design](ev-charge-planner-pricing-and-preview-design.md) for the superseding setup, price source, and naming decisions.
+
 ## Problem Statement
 
 I want Fabia to charge at home as cheaply as possible without having to inspect prices or guess when to start. I pay for exporting surplus power, so using solar in the car can avoid both grid purchases and export costs. On ordinary days I want Fabia to work toward 80%, but I’m willing to wait when it is above 45%. For some departures I need 100% by a specific time, even if the remaining grid energy is expensive.

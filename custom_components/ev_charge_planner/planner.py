@@ -83,18 +83,18 @@ def plan_reserve(
     )
     if observations.at_home is not True:
         reason = (
-            "Fabia is away from home."
+            "The car is away from home."
             if observations.at_home is False
-            else "Fabia's location is unverified."
+            else "The car's location is unverified."
         )
     elif observations.plugged_in is not True:
         reason = (
-            "Fabia is unplugged."
+            "The car is unplugged."
             if observations.plugged_in is False
-            else "Fabia's plug connection is unverified."
+            else "The car's plug connection is unverified."
         )
     elif (battery := observations.battery_percent) is None or not 0 <= battery <= 100:
-        reason = "Fabia's battery level is unverified."
+        reason = "The car's battery level is unverified."
     else:
         if paused is not None:
             plan = paused

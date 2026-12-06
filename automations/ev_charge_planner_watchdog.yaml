@@ -1,6 +1,6 @@
 # Standalone native HA automation, not installed or enabled by the integration.
-id: fabia_stop_only_watchdog
-alias: Fabia Stop-only Watchdog
+id: ev_charge_planner_stop_only_watchdog
+alias: EV Charge Planner Stop-only Watchdog
 mode: single
 max_exceeded: silent
 triggers:
@@ -8,19 +8,19 @@ triggers:
     seconds: "/15"
 variables:
   inputs:
-    decision: sensor.fabia_charge_decision
-    session: binary_sensor.fabia_watchdog_session
-    location: device_tracker.fabia_watchdog_location
-    plug: binary_sensor.fabia_watchdog_plug
-    limit: sensor.fabia_watchdog_applied_current
-    phases: [sensor.fabia_watchdog_house_l1, sensor.fabia_watchdog_house_l2, sensor.fabia_watchdog_house_l3]
+    decision: sensor.ev_charge_planner_charge_decision
+    session: binary_sensor.ev_charge_planner_watchdog_session
+    location: device_tracker.ev_charge_planner_watchdog_location
+    plug: binary_sensor.ev_charge_planner_watchdog_plug
+    limit: sensor.ev_charge_planner_watchdog_applied_current
+    phases: [sensor.ev_charge_planner_watchdog_house_l1, sensor.ev_charge_planner_watchdog_house_l2, sensor.ev_charge_planner_watchdog_house_l3]
     equipment_cap_a: null
     vehicle_cap_a: null
-    stop_script: script.fabia_watchdog_stop
+    stop_script: script.ev_charge_planner_watchdog_stop
 actions:
   # The automation switch may restore on; only the separate operator gate grants authority.
   - condition: state
-    entity_id: input_boolean.fabia_watchdog_armed
+    entity_id: input_boolean.ev_charge_planner_watchdog_armed
     state: "on"
   - condition: template
     value_template: >-
@@ -107,7 +107,7 @@ actions:
   - repeat:
       while:
         - condition: template
-          value_template: "{{ not stopped and is_state('input_boolean.fabia_watchdog_armed', 'on') }}"
+          value_template: "{{ not stopped and is_state('input_boolean.ev_charge_planner_watchdog_armed', 'on') }}"
       sequence:
         # Do not let a stuck stop script block the independent readback deadline.
         - if:
@@ -127,8 +127,8 @@ actions:
           then:
             - action: persistent_notification.create
               data:
-                notification_id: fabia_watchdog_stop_unconfirmed
-                title: "Fabia watchdog: stop unconfirmed"
+                notification_id: ev_charge_planner_watchdog_stop_unconfirmed
+                title: "EV Charge Planner watchdog: stop unconfirmed"
                 message: >-
                   The watchdog could not confirm charging stopped after loss of the controller
-                  heartbeat. Check Fabia, the charger, the stop script and local telemetry.
+                  heartbeat. Check the car, the charger, the stop script and local telemetry.

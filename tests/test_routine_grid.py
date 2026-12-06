@@ -32,6 +32,24 @@ def decide(slots, ceiling=0.5, *, now=NOW, battery=65, horizon=3, wall_energy=0.
     )
 
 
+def test_routine_consumes_final_prices_at_their_absolute_instants():
+    from custom_components.ev_charge_planner.grid_prices import grid_price_slots
+
+    now = datetime.fromisoformat("2026-12-03T08:00:00Z")
+    slots = grid_price_slots([
+        {"start": "2026-12-03T03:15:00-05:00", "end": "2026-12-03T08:30:00Z", "price": -0.5},
+        {"start": "2026-12-03T08:00:00Z", "end": "2026-12-03T08:15:00Z", "price": 1},
+    ])
+    plan = plan_routine_grid(
+        Observations(79, True, True), RoutineGridPolicy(-0.5, 1.025), now, slots,
+        coverage_end=datetime.fromisoformat("2026-12-03T08:30:00Z"),
+    )
+    assert plan.price_coverage_complete
+    window, = plan.windows
+    assert window.start.isoformat() == "2026-12-03T08:15:00+00:00"
+    assert plan.estimated_priced_windows_cost_dkk == pytest.approx(-0.5125)
+
+
 def test_routine_plan_uses_cheapest_split_slots_under_inclusive_ceiling():
     plan = decide([slot(0, 1, 0.5), slot(1, 2, 0.7), slot(2, 3, -0.5)])
 

@@ -12,12 +12,12 @@ from .planner import ManualOverride
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([FabiaManualOverride(entry)])
+    async_add_entities([ManualOverrideSelect(entry)])
 
 
-class FabiaManualOverride(SelectEntity, RestoreEntity):
-    _attr_name = "Fabia Manual Override"
-    _attr_unique_id = "fabia_manual_override"
+class ManualOverrideSelect(SelectEntity, RestoreEntity):
+    _attr_name = "EV Charge Planner Manual Override"
+    _attr_unique_id = "ev_charge_planner_manual_override"
     _attr_options = [mode.value for mode in ManualOverride]
     _attr_should_poll = False
 

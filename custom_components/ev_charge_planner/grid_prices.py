@@ -1,12 +1,9 @@
-"""Timestamped variable grid costs, independent of Home Assistant."""
+"""Normalize published final grid prices without depending on Home Assistant."""
 
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from math import isfinite
-from zoneinfo import ZoneInfo
-
-COPENHAGEN = ZoneInfo("Europe/Copenhagen")
-VARIABLE_RATE_KEYS = ("energinet_system", "energinet_transmission", "ewii_variable")
 
 
 @dataclass(frozen=True)
@@ -16,76 +13,37 @@ class GridPriceSlot:
     price_dkk_per_kwh: float | None
 
 
-def _timestamp(value, *, local=False):
+def _timestamp(value):
     if not isinstance(value, str):
         return None
     try:
         stamp = datetime.fromisoformat(value)
-        if local:
-            return stamp if stamp.tzinfo is None else None
         return stamp.astimezone(UTC) if stamp.tzinfo is not None else None
     except (ValueError, OverflowError):
         return None
 
 
-def _number(value):
-    if isinstance(value, bool):
+def _price(value):
+    if type(value) not in (int, float):
         return None
     try:
         number = float(value)
-    except (ValueError, TypeError, OverflowError):
+    except OverflowError:
         return None
     return number if isfinite(number) else None
 
 
-def _covering_record(records, start, end, from_key, to_key, *, local=False):
-    matching = []
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        lower = _timestamp(record.get(from_key), local=local)
-        upper = _timestamp(record.get(to_key), local=local)
-        if lower is not None and upper is not None and lower <= end and upper > start:
-            matching.append((lower, upper, record))
-    if len(matching) == 1:
-        lower, upper, record = matching[0]
-        if lower <= start and end < upper:
-            return record
-    return {}
-
-
-def grid_price_slots(spot_prices, flow_records, variable_rates):
-    """Price published DK1 intervals, preserving UTC bounds and unknown costs."""
+def grid_price_slots(records):
+    """Preserve published UTC intervals; treat invalid prices and overlaps as unknown."""
     slots = []
-    for row in spot_prices:
-        if not isinstance(row, dict):
+    for row in records:
+        if not isinstance(row, Mapping):
             continue
         start = _timestamp(row.get("start"))
         end = _timestamp(row.get("end"))
-        if start is None or end is None or start >= end:
-            continue
-        last = end - timedelta(microseconds=1)
-        local_start = start.astimezone(COPENHAGEN).replace(tzinfo=None)
-        local_last = last.astimezone(COPENHAGEN).replace(tzinfo=None)
-        flow = _covering_record(
-            flow_records, local_start, local_last, "ValidFrom", "ValidTo", local=True
-        )
-        tariff = None
-        if (
-            local_start.replace(minute=0, second=0, microsecond=0)
-            == local_last.replace(minute=0, second=0, microsecond=0)
-            and end - start <= timedelta(hours=1)
-            and flow.get("ResolutionDuration") == "PT1H"
-            and flow.get("VATClass") == "D02"
-        ):
-            tariff = _number(flow.get(f"Price{local_start.hour + 1}"))
-        rates = _covering_record(variable_rates, start, last, "valid_from", "valid_to")
-        spot = _number(row.get("price"))
-        charges = [tariff, *(_number(rates.get(key)) for key in VARIABLE_RATE_KEYS)]
-        total = None
-        if spot is not None and all(charge is not None for charge in charges):
-            total = _number((spot / 1000 + sum(charges)) * 1.25)
-        slots.append(GridPriceSlot(start, end, total))
+        if start is not None and end is not None and start < end:
+            slots.append(GridPriceSlot(start, end, _price(row.get("price"))))
+
     slots.sort(key=lambda slot: slot.start)
     unambiguous = []
     previous_end = None
@@ -96,3 +54,19 @@ def grid_price_slots(spot_prices, flow_records, variable_rates):
             unambiguous.append(slot)
         previous_end = slot.end if previous_end is None else max(previous_end, slot.end)
     return unambiguous
+
+
+def preview_price_window(slots, now, ceiling):
+    """Find the earliest cheapest eligible interval and its contiguous equal-price tail."""
+    eligible = [
+        slot for slot in slots if slot.end > now and slot.price_dkk_per_kwh is not None
+        and (ceiling is None or slot.price_dkk_per_kwh <= ceiling)
+    ]
+    if not eligible:
+        return None
+    first = min(eligible, key=lambda slot: (slot.price_dkk_per_kwh, slot.start))
+    end = first.end
+    for slot in eligible:
+        if slot.start == end and slot.price_dkk_per_kwh == first.price_dkk_per_kwh:
+            end = slot.end
+    return replace(first, end=end)

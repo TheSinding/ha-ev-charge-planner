@@ -9,10 +9,10 @@ from homeassistant.util.yaml import load_yaml
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed, mock_restore_cache
 
-WATCHDOG = Path(__file__).resolve().parents[1] / "automations/fabia_watchdog.yaml"
-AUTOMATION = "automation.fabia_stop_only_watchdog"
-ARMED = "input_boolean.fabia_watchdog_armed"
-DECISION = "sensor.fabia_charge_decision"
+WATCHDOG = Path(__file__).resolve().parents[1] / "automations/ev_charge_planner_watchdog.yaml"
+AUTOMATION = "automation.ev_charge_planner_stop_only_watchdog"
+ARMED = "input_boolean.ev_charge_planner_watchdog_armed"
+DECISION = "sensor.ev_charge_planner_charge_decision"
 SESSION = "binary_sensor.simulated_watchdog_session"
 LOCATION = "device_tracker.simulated_watchdog_location"
 PLUG = "binary_sensor.simulated_watchdog_plug"
@@ -45,7 +45,7 @@ async def install_watchdog(hass, *, arm=True, stop_outcome="confirmed"):
     await hass.async_block_till_done()
     if arm:
         assert await async_setup_component(hass, "input_boolean", {
-            "input_boolean": {"fabia_watchdog_armed": {}},
+            "input_boolean": {"ev_charge_planner_watchdog_armed": {}},
         })
         assert hass.states.is_state(ARMED, "off")
         await hass.services.async_call("input_boolean", "turn_on", {"entity_id": ARMED}, blocking=True)
@@ -109,7 +109,7 @@ async def test_watchdog_only_restores_stop_authority_after_operator_approval(has
     mock_restore_cache(hass, restored)
     if approval is not None:
         assert await async_setup_component(hass, "input_boolean", {
-            "input_boolean": {"fabia_watchdog_armed": {}},
+            "input_boolean": {"ev_charge_planner_watchdog_armed": {}},
         })
     calls = await install_watchdog(hass, arm=False)  # No turn_on at startup.
     await tick(hass, freezer, 45)
@@ -227,7 +227,7 @@ async def test_watchdog_reports_unconfirmed_stops_and_retries_until_idle(
         assert response["result"] == []
     else:
         warning, = response["result"]
-        assert warning["notification_id"] == "fabia_watchdog_stop_unconfirmed"
+        assert warning["notification_id"] == "ev_charge_planner_watchdog_stop_unconfirmed"
         assert "could not confirm charging stopped" in warning["message"]
         assert calls == ["stop", "stop"]
         await tick(hass, freezer, 105, report=lambda: report_local(hass, running=False), deadline=True)

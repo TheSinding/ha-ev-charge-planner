@@ -1,60 +1,71 @@
 {
+  "config": {
+    "step": {
+      "user": {
+        "title": "EV Charge Planner (shadow mode)",
+        "description": "Choose existing entities. The planner reports hypothetical decisions only. A price sensor may be selected before its prices are published. Add optional power and current inputs later under Configure.",
+        "data": {
+          "battery": "Battery level (percent)",
+          "at_home": "At-home binary sensor or device tracker",
+          "plugged_in": "Plugged-in binary sensor",
+          "price_sensor": "Quarter-hour grid price sensor"
+        },
+        "data_description": {
+          "price_sensor": "Choose the source of final DKK/kWh prices in the today and tomorrow attributes."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "EV Charge Planner is already configured."
+    }
+  },
   "options": {
     "step": {
       "init": {
-        "title": "Routine grid top-up and Full by (shadow estimates)",
-        "description": "For Full by, enter all three departure timing values. Leave them blank if you do not use Full by. These options do not enable charging commands.",
+        "title": "Price source and optional charging estimates",
+        "description": "For Solar Surplus, fill in both power sensors and both solar calibration fields. Set only EV charging power to recognize an ongoing session without solar planning. For current recommendations, fill in all seven current fields. For Full by, enter all three departure timing values. These options do not enable charging commands.",
         "data": {
+          "price_sensor": "Quarter-hour grid price sensor",
           "price_ceiling_dkk_per_kwh": "Routine grid price ceiling (DKK/kWh, including VAT)",
-          "wall_kwh_per_percent": "Estimated wall energy per battery percentage point (kWh/%)",
+          "wall_kwh_per_percent": "Routine grid wall energy per battery percentage point without solar (kWh/%)",
+          "grid_power": "Signed grid power (positive import, negative export)",
+          "charger_power": "EV charging power (zero when idle)",
+          "minimum_surplus_w": "Minimum Solar Surplus for a start",
+          "solar_wall_kwh_per_percent": "Solar wall energy per battery percentage point (kWh/%)",
+          "house_current_l1": "Whole-house L1 current including the EV",
+          "house_current_l2": "Whole-house L2 current including the EV",
+          "house_current_l3": "Whole-house L3 current including the EV",
+          "charger_current": "Applied charger current with phase_draw_a attribute (see README)",
+          "equipment_cap_a": "Existing equipment current cap per phase",
+          "vehicle_cap_a": "Vehicle current cap per phase",
+          "max_phase_voltage_v": "Conservative upper bound on phase voltage",
           "departure_wall_kwh_per_percent": "Departure wall energy per battery percentage point",
           "departure_conservative_kw": "Conservative charging rate",
           "departure_finish_allowance_minutes": "Finish allowance"
         },
         "data_description": {
+          "price_sensor": "Choose the source of final DKK/kWh prices in the today and tomorrow attributes.",
           "price_ceiling_dkk_per_kwh": "Leave blank to disable routine grid recommendations. Negative values are allowed.",
-          "wall_kwh_per_percent": "Use a measured or validated value. Routine grid windows are not estimated without it."
+          "wall_kwh_per_percent": "Use a measured or validated value. Routine grid windows are not estimated without this value or the solar calibration."
         }
       }
     },
     "error": {
       "invalid_number": "Enter a finite number. Wall energy must be positive.",
-      "invalid_departure_timing": "Enter all three Full by timing values within the displayed bounds, or leave all three blank."
-    }
-  },
-  "config": {
-    "step": {
-      "user": {
-        "title": "EV Charge Planner (shadow mode)",
-        "description": "Choose existing entities. The controller only reports hypothetical decisions. For routine Solar Surplus, fill in both power sensors and both calibration values. Set only Fabia charging power to recognize an ongoing session without solar planning. For current recommendations, fill in all seven current fields or leave them blank.",
-        "data": {
-          "battery": "Battery level (percent)",
-          "at_home": "At-home binary sensor or device tracker",
-          "plugged_in": "Plugged-in binary sensor",
-          "grid_power": "Signed grid power (positive import, negative export)",
-          "charger_power": "Fabia charging power (zero when idle)",
-          "minimum_surplus_w": "Minimum Solar Surplus for a start",
-          "wall_kwh_per_percent": "Calibrated wall energy per battery percentage point",
-          "house_current_l1": "Whole-house L1 current including Fabia",
-          "house_current_l2": "Whole-house L2 current including Fabia",
-          "house_current_l3": "Whole-house L3 current including Fabia",
-          "charger_current": "Applied charger current with phase_draw_a attribute (see README)",
-          "equipment_cap_a": "Existing equipment current cap per phase",
-          "vehicle_cap_a": "Fabia current cap per phase",
-          "max_phase_voltage_v": "Conservative upper bound on phase voltage"
-        }
-      }
-    },
-    "error": {
+      "invalid_departure_timing": "Enter all three Full by timing values within the displayed bounds, or leave all three blank.",
       "incomplete_solar_configuration": "Fill in all four solar fields or leave them all blank.",
-      "same_power_sensor": "Select distinct grid and Fabia charging power sensors.",
+      "same_power_sensor": "Select distinct grid and EV charging power sensors.",
       "invalid_solar_calibration": "Solar calibration values must be finite and greater than zero.",
       "incomplete_current_configuration": "Fill in all seven current fields or leave them all blank.",
       "duplicate_current_sensor": "Select four distinct current sensors.",
-      "invalid_current_caps": "Current caps and phase voltage must be finite and greater than zero."
-    },
-    "abort": {
-      "already_configured": "Fabia is already configured."
+      "invalid_current_caps": "Current caps and phase voltage must be finite and greater than zero.",
+      "invalid_price_source": "Choose an upstream price sensor, not an EV Charge Planner output."
+    }
+  },
+  "issues": {
+    "select_price_sensor": {
+      "title": "Select a grid price sensor",
+      "description": "Open **Settings → Devices & services → EV Charge Planner → Configure** and select the sensor that publishes final quarter-hour grid prices. Your existing settings are retained; you do not need to reinstall."
     }
   }
 }

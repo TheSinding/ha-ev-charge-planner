@@ -16,22 +16,23 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 
 from custom_components.ev_charge_planner import DOMAIN
 
-DECISION = "sensor.fabia_charge_decision"
-BATTERY = "sensor.simulated_fabia_battery"
-LOCATION = "device_tracker.simulated_fabia"
-PLUG = "binary_sensor.simulated_fabia_plug"
+DECISION = "sensor.ev_charge_planner_charge_decision"
+BATTERY = "sensor.simulated_ev_battery"
+LOCATION = "device_tracker.simulated_ev"
+PLUG = "binary_sensor.simulated_ev_plug"
 GRID = "sensor.simulated_grid_power"
-CHARGER = "sensor.simulated_fabia_charger_power"
-MANUAL_OVERRIDE = "select.fabia_manual_override"
+CHARGER = "sensor.simulated_ev_charger_power"
+MANUAL_OVERRIDE = "select.ev_charge_planner_manual_override"
 HOUSE_PHASES = [f"sensor.simulated_house_l{phase}" for phase in (1, 2, 3)]
-CURRENT = "sensor.simulated_fabia_current"
+CURRENT = "sensor.simulated_ev_current"
 DASHBOARD = Path(__file__).resolve().parents[1] / "custom_components/ev_charge_planner/dashboard.yaml"
-VEHICLE_TARGET = "sensor.simulated_fabia_target"
-SESSION = "binary_sensor.simulated_fabia_session"
+VEHICLE_TARGET = "sensor.simulated_ev_target"
+SESSION = "binary_sensor.simulated_ev_session"
 WRITER = {
     "target_sensor": VEHICLE_TARGET, "session_sensor": SESSION,
-    **{action: f"simulated_fabia_{action}" for action in ("set_target", "set_current", "start", "stop")},
+    **{action: f"simulated_ev_{action}" for action in ("set_target", "set_current", "start", "stop")},
 }
+PRICE_SOURCE = "sensor.simulated_prices"
 AMPS = {"unit_of_measurement": "A"}
 
 
@@ -68,7 +69,7 @@ async def setup_writer_smoke(hass, *, active=True, fail_stop=False, solar=False,
 
         hass.services.async_register("script", WRITER[action], service)
     entry = MockConfigEntry(domain=DOMAIN, data={
-        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "price_sensor": PRICE_SOURCE,
         **{f"house_current_l{i}": sensor for i, sensor in enumerate(HOUSE_PHASES, 1)},
         "charger_current": CURRENT, "equipment_cap_a": 24, "vehicle_cap_a": 20,
         "max_phase_voltage_v": 253,
@@ -673,7 +674,7 @@ async def test_active_decision_only_offers_watchdog_continuation_for_running_ful
     hass.states.async_set(VEHICLE_TARGET, "100")
     hass.states.async_set(CURRENT, "16", {**AMPS, "phase_draw_a": [None, draw, None]})
     hass.states.async_set(HOUSE_PHASES[1], str(l2), AMPS)
-    hass.states.async_set("input_datetime.fabia_full_by", "2026-12-03 11:00:00", {
+    hass.states.async_set("input_datetime.ev_charge_planner_full_by", "2026-12-03 11:00:00", {
         "has_date": True, "has_time": True, "timestamp": (start + timedelta(hours=1)).timestamp(),
     })
     calls = await setup_writer_smoke(hass, options={
@@ -690,11 +691,11 @@ async def test_active_decision_only_offers_watchdog_continuation_for_running_ful
 
 
 async def test_dashboard_shows_armed_watchdog_without_a_controller(hass):
-    hass.states.async_set("automation.fabia_stop_only_watchdog", "on")
+    hass.states.async_set("automation.ev_charge_planner_stop_only_watchdog", "on")
     assert "Watchdog: disabled" in await render_dashboard_card(hass, "Current and safety")
-    hass.states.async_set("input_boolean.fabia_watchdog_armed", "on")
+    hass.states.async_set("input_boolean.ev_charge_planner_watchdog_armed", "on")
     card = await render_dashboard_card(hass, "Current and safety")
-    assert "Fabia telemetry unavailable" in card
+    assert "EV telemetry unavailable" in card
     assert "Watchdog: armed" in card
     assert "Heartbeat: Unavailable" in card
 
@@ -745,7 +746,13 @@ async def test_editing_or_clearing_routine_price_preserves_command_mode(hass, ac
     entry, = hass.config_entries.async_entries(DOMAIN)
     for edits in ({"price_ceiling_dkk_per_kwh": 1.25}, {}):
         form = await hass.config_entries.options.async_init(entry.entry_id)
-        result = await hass.config_entries.options.async_configure(form["flow_id"], edits)
+        result = await hass.config_entries.options.async_configure(form["flow_id"], {
+            **{key: entry.options[key] for key in (
+                "house_current_l1", "house_current_l2", "house_current_l3", "charger_current",
+                "equipment_cap_a", "vehicle_cap_a", "max_phase_voltage_v",
+            )},
+            "price_sensor": PRICE_SOURCE, **edits,
+        })
         assert result["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
         assert entry.options.get("price_ceiling_dkk_per_kwh") == edits.get("price_ceiling_dkk_per_kwh")
@@ -766,7 +773,7 @@ async def test_reloading_without_a_valid_writer_returns_to_read_only_shadow(hass
     assert hass.states.get(DECISION).attributes["mode"] == "active"
 
     entry, = hass.config_entries.async_entries(DOMAIN)
-    hass.config_entries.async_update_entry(entry, options=options)
+    hass.config_entries.async_update_entry(entry, options={**{k: v for k, v in entry.options.items() if k != "writer"}, **options})
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     hass.states.async_set(VEHICLE_TARGET, "45")
@@ -795,7 +802,7 @@ async def test_reserve_only_shadow_waits_until_all_eligibility_reports_are_fresh
         hass.states.async_set(entity, state)
     form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     await hass.config_entries.flow.async_configure(form["flow_id"], {
-        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "price_sensor": PRICE_SOURCE,
     })
     await hass.async_block_till_done()
     assert hass.states.get(DECISION).state == "would_charge_now"
@@ -825,7 +832,7 @@ async def test_dashboard_explains_a_shadow_wait_without_actuating(hass):
     with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
         form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
         installed = await hass.config_entries.flow.async_configure(form["flow_id"], {
-            "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
+            "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "price_sensor": PRICE_SOURCE,
         })
         assert installed["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
@@ -847,9 +854,15 @@ async def test_shadow_manual_override_hands_control_back_to_automatic_and_resets
     hass.states.async_set(CHARGER, "0", {"unit_of_measurement": "W"})
     form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     installed = await hass.config_entries.flow.async_configure(form["flow_id"], {
-        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "charger_power": CHARGER,
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "price_sensor": PRICE_SOURCE,
     })
     assert installed["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    options = await hass.config_entries.options.async_init(installed["result"].entry_id)
+    assert (await hass.config_entries.options.async_configure(options["flow_id"], {
+        "price_sensor": PRICE_SOURCE,
+        "charger_power": CHARGER,
+    }))["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
 
     mode = hass.states.get(MANUAL_OVERRIDE)
@@ -938,7 +951,7 @@ async def test_shadow_install_publishes_reserve_plan_without_calling_services(ha
         )
         assert form["type"] is FlowResultType.FORM
         result = await hass.config_entries.flow.async_configure(
-            form["flow_id"], {"battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG}
+            form["flow_id"], {"battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "price_sensor": PRICE_SOURCE}
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
@@ -952,11 +965,11 @@ async def test_shadow_install_publishes_reserve_plan_without_calling_services(ha
 
         for entity_id, blocked, restored, reason in (
             (BATTERY, "45", "44", "No routine grid price ceiling is set."),
-            (BATTERY, "unavailable", "44", "Fabia's battery level is unverified."),
-            (LOCATION, "not_home", "home", "Fabia is away from home."),
-            (LOCATION, "unknown", "home", "Fabia's location is unverified."),
-            (PLUG, "off", "on", "Fabia is unplugged."),
-            (PLUG, "unavailable", "on", "Fabia's plug connection is unverified."),
+            (BATTERY, "unavailable", "44", "The car's battery level is unverified."),
+            (LOCATION, "not_home", "home", "The car is away from home."),
+            (LOCATION, "unknown", "home", "The car's location is unverified."),
+            (PLUG, "off", "on", "The car is unplugged."),
+            (PLUG, "unavailable", "on", "The car's plug connection is unverified."),
         ):
             hass.states.async_set(entity_id, blocked)
             await hass.async_block_till_done()
@@ -999,14 +1012,19 @@ async def test_shadow_solar_replans_from_fresh_meter_and_battery_reports(hass, f
             {
                 "battery": BATTERY,
                 "at_home": LOCATION,
-                "plugged_in": PLUG,
-                "grid_power": GRID,
-                "charger_power": CHARGER,
-                "minimum_surplus_w": 1400,
-                "wall_kwh_per_percent": 0.4,
+                "plugged_in": PLUG, "price_sensor": PRICE_SOURCE,
             },
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        options = await hass.config_entries.options.async_init(result["result"].entry_id)
+        assert (await hass.config_entries.options.async_configure(options["flow_id"], {
+            "price_sensor": PRICE_SOURCE,
+            "grid_power": GRID,
+            "charger_power": CHARGER,
+            "minimum_surplus_w": 1400,
+            "solar_wall_kwh_per_percent": 0.4,
+        }))["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
         assert hass.states.get(DECISION).state == "would_wait"
 
@@ -1077,11 +1095,11 @@ async def test_shadow_full_by_starts_at_latest_safe_start_then_expires(hass, fre
     hass.states.async_set(LOCATION, "home")
     hass.states.async_set(PLUG, "on")
     assert await async_setup_component(hass, "input_datetime", {"input_datetime": {
-        "fabia_full_by": {"has_date": True, "has_time": True},
+        "ev_charge_planner_full_by": {"has_date": True, "has_time": True},
     }})
     form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     installed = await hass.config_entries.flow.async_configure(
-        form["flow_id"], {"battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG}
+        form["flow_id"], {"battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "price_sensor": PRICE_SOURCE}
     )
     await hass.async_block_till_done()
 
@@ -1089,6 +1107,7 @@ async def test_shadow_full_by_starts_at_latest_safe_start_then_expires(hass, fre
     with patch.object(ServiceRegistry, "async_call", autospec=True) as integration_call:
         options = await hass.config_entries.options.async_init(installed["result"].entry_id)
         result = await hass.config_entries.options.async_configure(options["flow_id"], {
+            "price_sensor": PRICE_SOURCE,
             "departure_wall_kwh_per_percent": 0.5,
             "departure_conservative_kw": 5,
             "departure_finish_allowance_minutes": 30,
@@ -1098,7 +1117,7 @@ async def test_shadow_full_by_starts_at_latest_safe_start_then_expires(hass, fre
 
         deadline = start + timedelta(hours=3)
         await user_call("input_datetime", "set_datetime", {
-            "entity_id": "input_datetime.fabia_full_by", "timestamp": deadline.timestamp(),
+            "entity_id": "input_datetime.ev_charge_planner_full_by", "timestamp": deadline.timestamp(),
         }, blocking=True)
         await hass.async_block_till_done()
         decision = hass.states.get(DECISION)
@@ -1147,15 +1166,16 @@ async def test_shadow_pause_warns_when_full_by_becomes_infeasible(
     hass.states.async_set(LOCATION, "home")
     hass.states.async_set(PLUG, "on")
     assert await async_setup_component(hass, "input_datetime", {"input_datetime": {
-        "fabia_full_by": {"has_date": True, "has_time": True, "initial": "2026-12-03T11:00:00+00:00"},
+        "ev_charge_planner_full_by": {"has_date": True, "has_time": True, "initial": "2026-12-03T11:00:00+00:00"},
     }})
     form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     installed = await hass.config_entries.flow.async_configure(form["flow_id"], {
-        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "price_sensor": PRICE_SOURCE,
     })
     await hass.async_block_till_done()
     options = await hass.config_entries.options.async_init(installed["result"].entry_id)
     await hass.config_entries.options.async_configure(options["flow_id"], {
+        "price_sensor": PRICE_SOURCE,
         "departure_wall_kwh_per_percent": 0.5,
         "departure_conservative_kw": 5,
         "departure_finish_allowance_minutes": 30,
@@ -1211,17 +1231,18 @@ async def test_shadow_full_by_uses_measured_solar_above_the_routine_target(hass,
     ):
         hass.states.async_set(entity, state, attributes)
     assert await async_setup_component(hass, "input_datetime", {"input_datetime": {
-        "fabia_full_by": {"has_date": True, "has_time": True, "initial": "2026-12-03T11:00:00+00:00"},
+        "ev_charge_planner_full_by": {"has_date": True, "has_time": True, "initial": "2026-12-03T11:00:00+00:00"},
     }})
     form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     installed = await hass.config_entries.flow.async_configure(form["flow_id"], {
-        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG,
-        "grid_power": GRID, "charger_power": CHARGER,
-        "minimum_surplus_w": 1400, "wall_kwh_per_percent": 0.5,
+        "battery": BATTERY, "at_home": LOCATION, "plugged_in": PLUG, "price_sensor": PRICE_SOURCE,
     })
     await hass.async_block_till_done()
     options = await hass.config_entries.options.async_init(installed["result"].entry_id)
     await hass.config_entries.options.async_configure(options["flow_id"], {
+        "price_sensor": PRICE_SOURCE,
+        "grid_power": GRID, "charger_power": CHARGER,
+        "minimum_surplus_w": 1400, "solar_wall_kwh_per_percent": 0.5,
         "departure_wall_kwh_per_percent": 0.5,
         "departure_conservative_kw": 5,
         "departure_finish_allowance_minutes": 30,
@@ -1265,21 +1286,26 @@ async def test_shadow_current_reports_reduction_immediate_pause_and_staleness(ha
             {
                 "battery": BATTERY,
                 "at_home": LOCATION,
-                "plugged_in": PLUG,
-                "grid_power": GRID,
-                "charger_power": CHARGER,
-                "minimum_surplus_w": 1400,
-                "wall_kwh_per_percent": 0.5,
-                "house_current_l1": HOUSE_PHASES[0],
-                "house_current_l2": HOUSE_PHASES[1],
-                "house_current_l3": HOUSE_PHASES[2],
-                "charger_current": CURRENT,
-                "equipment_cap_a": 24,
-                "vehicle_cap_a": 20,
-                "max_phase_voltage_v": 253,
+                "plugged_in": PLUG, "price_sensor": PRICE_SOURCE,
             },
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        options = await hass.config_entries.options.async_init(result["result"].entry_id)
+        assert (await hass.config_entries.options.async_configure(options["flow_id"], {
+            "price_sensor": PRICE_SOURCE,
+            "grid_power": GRID,
+            "charger_power": CHARGER,
+            "minimum_surplus_w": 1400,
+            "solar_wall_kwh_per_percent": 0.5,
+            "house_current_l1": HOUSE_PHASES[0],
+            "house_current_l2": HOUSE_PHASES[1],
+            "house_current_l3": HOUSE_PHASES[2],
+            "charger_current": CURRENT,
+            "equipment_cap_a": 24,
+            "vehicle_cap_a": 20,
+            "max_phase_voltage_v": 253,
+        }))["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
 
         decision = hass.states.get(DECISION)

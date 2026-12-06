@@ -133,7 +133,7 @@ class ActiveWriter:
                     return None
                 if not (self.command_error or "").startswith("stop:"):
                     self.command_error = "stop: readback timed out"
-                    _LOGGER.error("Fabia command not confirmed: %s", self.command_error)
+                    _LOGGER.error("EV Charge Planner command not confirmed: %s", self.command_error)
             return "stop", None
         if not eligible:
             return None
@@ -169,7 +169,7 @@ class ActiveWriter:
                 )
         except Exception as err:  # Fail closed for errors raised across the service boundary.
             self.command_error = f"{action}: {err or type(err).__name__}"
-            _LOGGER.error("Fabia command not confirmed: %s", self.command_error)
+            _LOGGER.error("EV Charge Planner command not confirmed: %s", self.command_error)
 
     def cancel(self):
         if self.task is not None:

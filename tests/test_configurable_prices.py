@@ -1,0 +1,199 @@
+"""Exercise the configured price feed through public Home Assistant seams."""
+
+from datetime import timedelta
+from unittest.mock import patch
+
+import pytest
+from homeassistant.components import frontend, websocket_api
+from homeassistant.core import ServiceRegistry
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers.template import Template
+from homeassistant.setup import async_setup_component
+from homeassistant.util.dt import utcnow
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.ev_charge_planner import DOMAIN
+
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
+
+SOURCE = "sensor.test_prices"
+PRICES = "sensor.ev_charge_planner_grid_prices"
+DECISION = "sensor.ev_charge_planner_charge_decision"
+BASIC = {
+    "battery": "sensor.test_battery",
+    "at_home": "binary_sensor.test_home",
+    "plugged_in": "binary_sensor.test_plug",
+}
+
+
+def slot(start, end, price):
+    return {"start": start, "end": end, "price": price}
+
+
+async def test_minimal_setup_accepts_unpublished_source_and_reacts_when_it_arrives(hass, freezer):
+    freezer.move_to("2026-12-03T08:00:00Z")
+    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert {key.schema for key in form["data_schema"].schema} == {*BASIC, "price_sensor"}
+    hass.states.async_set(SOURCE, "unavailable")
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
+        result = await hass.config_entries.flow.async_configure(
+            form["flow_id"], {**BASIC, "price_sensor": SOURCE},
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        assert hass.states.get(PRICES).state == "0"
+
+        hass.states.async_set(SOURCE, ".9", {"tomorrow": [slot(
+            "2026-12-04T08:00:00Z", "2026-12-04T08:15:00Z", -0.75,
+        )]})
+        await hass.async_block_till_done()
+        assert hass.states.get(PRICES).attributes["slots"] == [{
+            "start": "2026-12-04T08:00:00+00:00", "end": "2026-12-04T08:15:00+00:00",
+            "price_dkk_per_kwh": -0.75,
+        }]
+        # Same scalar state, changed attributes; no polling or service call needed.
+        hass.states.async_set(SOURCE, ".9", {"tomorrow": []})
+        await hass.async_block_till_done()
+        assert hass.states.get(PRICES).state == "0"
+        call.assert_not_called()
+
+
+async def test_existing_entry_keeps_registry_ids_and_can_choose_an_unpublished_source(hass, hass_ws_client):
+    assert await async_setup_component(hass, "lovelace", {})
+    client = await hass_ws_client(hass)
+    timing = {
+        "departure_wall_kwh_per_percent": 0.4, "departure_conservative_kw": 4.1,
+        "departure_finish_allowance_minutes": 30,
+    }
+    entry = MockConfigEntry(domain=DOMAIN, version=1, data={
+        **BASIC, "grid_power": "sensor.net_power", "charger_power": "sensor.charge_power",
+        "minimum_surplus_w": 1400, "wall_kwh_per_percent": 0.4,
+    }, options={"price_ceiling_dkk_per_kwh": -0.5, **timing})
+    entry.add_to_hass(hass)
+    # These are deployed legacy registry keys, not defaults for a new entry.
+    registry = er.async_get(hass)
+    decision = registry.async_get_or_create(
+        "sensor", DOMAIN, "fabia_charge_decision", config_entry=entry,
+        suggested_object_id="existing_charge_automation_input",
+    ).entity_id
+    override = registry.async_get_or_create(
+        "select", DOMAIN, "fabia_manual_override", config_entry=entry,
+        suggested_object_id="existing_override",
+    ).entity_id
+    old_helper = "input_datetime.fabia_full_by"
+    deadline = (utcnow() + timedelta(days=1)).replace(microsecond=0)
+    hass.states.async_set(old_helper, "scheduled", {
+        "has_date": True, "has_time": True, "timestamp": deadline.timestamp(),
+    })
+    hass.states.async_set(BASIC["battery"], "65")
+    hass.states.async_set(BASIC["at_home"], "on")
+    hass.states.async_set(BASIC["plugged_in"], "on")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(decision).attributes["mode"] == "shadow"
+    assert hass.states.get(decision).attributes["departure_deadline"] == deadline.isoformat()
+    await hass.services.async_call("select", "select_option", {
+        "entity_id": override, "option": "Pause",
+    }, blocking=True)
+    await hass.async_block_till_done()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "select_price_sensor") is not None
+
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    suggested = {key.schema: key.description for key in form["data_schema"].schema}
+    assert suggested["price_sensor"] is None
+    assert suggested["solar_wall_kwh_per_percent"]["suggested_value"] == 0.4
+    assert suggested["price_ceiling_dkk_per_kwh"]["suggested_value"] == -0.5
+    feedback = await hass.config_entries.options.async_configure(form["flow_id"], {"price_sensor": PRICES})
+    assert feedback["errors"] == {"price_sensor": "invalid_price_source"}
+    incomplete = await hass.config_entries.options.async_configure(form["flow_id"], {
+        "price_sensor": SOURCE, "grid_power": "sensor.net_power",
+    })
+    assert incomplete["errors"] == {"base": "incomplete_solar_configuration"}
+    result = await hass.config_entries.options.async_configure(form["flow_id"], {
+        "price_sensor": SOURCE, "price_ceiling_dkk_per_kwh": -0.5,
+        "grid_power": "sensor.net_power", "charger_power": "sensor.charge_power",
+        "minimum_surplus_w": 1400, "solar_wall_kwh_per_percent": 0.4, **timing,
+    })
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert hass.states.get(decision).attributes["mode"] == "shadow"
+    assert hass.states.get(decision).attributes["departure_deadline"] == deadline.isoformat()
+    assert hass.states.get(override).state == "Pause"
+    assert hass.states.get(PRICES).state == "0"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "select_price_sensor") is None
+
+    await client.send_json_auto_id({"type": "lovelace/config", "url_path": "ev-charge-planner"})
+    config = (await client.receive_json())["result"]
+    view, = config["views"]
+    assert view["path"] == "fabia"  # Preserve bookmarked v1 dashboard URLs.
+    controls = next(card for card in view["cards"] if card["title"] == "Planning controls")
+    assert [row["entity"] for row in controls["entities"] if "entity" in row] == [override, old_helper]
+    decision_card = next(card for card in view["cards"] if card["title"] == "Decision now")
+    assert "Manual Override: Pause" in Template(decision_card["content"], hass).async_render()
+
+
+async def test_unplugged_sidebar_preview_and_options_reload(hass, freezer, hass_ws_client):
+    await hass.config.async_set_time_zone("Europe/Copenhagen")
+    assert await async_setup_component(hass, "lovelace", {})
+    websocket_api.async_register_command(hass, frontend.websocket_get_panels)
+    client = await hass_ws_client(hass)
+    freezer.move_to("2026-10-25T00:00:00Z")
+
+    async def request(kind, **data):
+        await client.send_json_auto_id({"type": kind, **data})
+        response = await client.receive_json()
+        assert response["success"]
+        return response["result"]
+
+    async def card():
+        config = await request("lovelace/config", url_path="ev-charge-planner")
+        preview = next(card for card in config["views"][0]["cards"] if card["title"] == "Grid price preview")
+        assert preview["type"] == "markdown"
+        return Template(preview["content"], hass).async_render(parse_result=False)
+
+    hass.states.async_set(BASIC["battery"], "65")
+    hass.states.async_set(BASIC["at_home"], "on")
+    hass.states.async_set(BASIC["plugged_in"], "off")
+    hass.states.async_set(SOURCE, "1", {"today": [
+        slot("2026-10-25T02:15:00+02:00", "2026-10-25T02:30:00+02:00", 1),
+        slot("2026-10-25T02:30:00+02:00", "2026-10-25T02:45:00+02:00", -0.5),
+        slot("2026-10-25T02:45:00+02:00", "2026-10-25T02:00:00+01:00", -0.5),
+    ]})
+    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    with patch.object(ServiceRegistry, "async_call", autospec=True) as call:
+        result = await hass.config_entries.flow.async_configure(form["flow_id"], {**BASIC, "price_sensor": SOURCE})
+        await hass.async_block_till_done()
+        entry = result["result"]
+        text = await card()
+        assert "Cheapest window preview (no routine price ceiling)" in text
+        assert "Plug in before" in text
+        assert "02:30 CEST" in text and "02:00 CET" in text
+        assert "-0.5 DKK/kWh" in text
+        assert "◆" in text and "·" in text
+        assert hass.states.get(DECISION).state == "would_wait"
+        assert hass.states.get(DECISION).attributes.get("next_start") is None
+
+        alternate = "sensor.alternate_prices"
+        hass.states.async_set(alternate, "1", {"today": [
+            slot("2026-10-25T01:15:00Z", "2026-10-25T01:30:00Z", 0.6),
+        ]})
+        options = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(options["flow_id"], {
+            "price_sensor": alternate, "price_ceiling_dkk_per_kwh": 0.5,
+        })
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        text = await card()
+        assert "No known future slot meets the routine price ceiling" in text
+        assert "Plug in before" not in text
+        hass.states.async_set(SOURCE, "1", {"today": []})
+        await hass.async_block_till_done()
+        assert hass.states.get(PRICES).state == "1"
+        hass.states.async_set(alternate, "unavailable")
+        await hass.async_block_till_done()
+        assert "No known future prices" in await card()
+        panels = await request("get_panels")
+        assert [path for path, panel in panels.items() if panel["title"] == "EV Charge Planner"] == ["ev-charge-planner"]
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+        call.assert_not_called()

@@ -1,5 +1,7 @@
 # EV Charge Planner
 
+> Historical spec. See the [current price input and preview design](ev-charge-planner-pricing-and-preview-design.md) for the superseding setup, price source, and naming decisions.
+
 ## Delivery
 
 Build a Python Home Assistant **custom integration** installable through HACS. HACS installs integrations, not Supervisor add-ons; this version runs in HA Core without a separate service. Keep the planner and current-control decisions testable without HA. The integration owns normal charging and current commands after cutover, and a separate native HA watchdog can stop charging but cannot start it or raise current. The watchdog survives faults in the controller integration, not an outage of HA Core. Preserve charger/circuit hardware limits and the vehicle's own battery charge limit.
