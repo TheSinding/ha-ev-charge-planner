@@ -59,6 +59,71 @@ async def test_minimal_setup_accepts_unpublished_source_and_reacts_when_it_arriv
         call.assert_not_called()
 
 
+async def test_prices_still_update_routine_plan_when_the_display_is_disabled(hass, freezer):
+    freezer.move_to("2026-12-03T08:00:00Z")
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=2, data={**BASIC, "price_sensor": SOURCE},
+        options={"price_ceiling_dkk_per_kwh": 1, "wall_kwh_per_percent": 0.4},
+    )
+    entry.add_to_hass(hass)
+    display = er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, "ev_charge_planner_grid_prices", config_entry=entry,
+        suggested_object_id="ev_charge_planner_grid_prices", disabled_by=er.RegistryEntryDisabler.USER,
+    )
+    hass.states.async_set(BASIC["battery"], "65")
+    hass.states.async_set(BASIC["at_home"], "on")
+    hass.states.async_set(BASIC["plugged_in"], "on")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(display.entity_id) is None
+    assert hass.states.get(DECISION).attributes["windows"] == []
+
+    hass.states.async_set(SOURCE, "0.5", {"today": [slot(
+        "2026-12-03T08:15:00Z", "2026-12-03T08:30:00Z", 0.5,
+    )]})
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["next_start"] == "2026-12-03T08:15:00+00:00"
+
+    hass.states.async_set(SOURCE, "unavailable")
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["windows"] == []
+
+
+async def test_user_owned_price_source_can_use_the_planner_default_name(hass, freezer):
+    freezer.move_to("2026-12-03T08:00:00Z")
+    registry = er.async_get(hass)
+    source = registry.async_get_or_create(
+        "sensor", "template", "my_prices", suggested_object_id="ev_charge_planner_grid_prices",
+    ).entity_id
+    assert source == PRICES
+    hass.states.async_set(source, "1", {"today": [slot(
+        "2026-12-03T08:00:00Z", "2026-12-03T08:15:00Z", 1,
+    )]})
+
+    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"], {**BASIC, "price_sensor": source},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    entry = result["result"]
+    normalized, = [
+        entity.entity_id for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if hass.states.get(entity.entity_id).attributes.get("slots")
+    ]
+    assert normalized != source
+    assert hass.states.get(normalized).attributes["slots"][0]["price_dkk_per_kwh"] == 1
+
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    rejected = await hass.config_entries.options.async_configure(
+        form["flow_id"], {"price_sensor": normalized},
+    )
+    assert rejected["errors"] == {"price_sensor": "invalid_price_source"}
+    accepted = await hass.config_entries.options.async_configure(form["flow_id"], {"price_sensor": source})
+    assert accepted["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+
 async def test_existing_entry_keeps_registry_ids_and_can_choose_an_unpublished_source(hass, hass_ws_client):
     assert await async_setup_component(hass, "lovelace", {})
     client = await hass_ws_client(hass)
@@ -75,7 +140,11 @@ async def test_existing_entry_keeps_registry_ids_and_can_choose_an_unpublished_s
     registry = er.async_get(hass)
     decision = registry.async_get_or_create(
         "sensor", DOMAIN, "fabia_charge_decision", config_entry=entry,
-        suggested_object_id="existing_charge_automation_input",
+        suggested_object_id="ev_charge_planner_grid_prices_decision",
+    ).entity_id
+    prices = registry.async_get_or_create(
+        "sensor", DOMAIN, "fabia_grid_prices", config_entry=entry,
+        suggested_object_id="fabia_grid_prices",
     ).entity_id
     override = registry.async_get_or_create(
         "select", DOMAIN, "fabia_manual_override", config_entry=entry,
@@ -104,7 +173,7 @@ async def test_existing_entry_keeps_registry_ids_and_can_choose_an_unpublished_s
     assert suggested["price_sensor"] is None
     assert suggested["solar_wall_kwh_per_percent"]["suggested_value"] == 0.4
     assert suggested["price_ceiling_dkk_per_kwh"]["suggested_value"] == -0.5
-    feedback = await hass.config_entries.options.async_configure(form["flow_id"], {"price_sensor": PRICES})
+    feedback = await hass.config_entries.options.async_configure(form["flow_id"], {"price_sensor": prices})
     assert feedback["errors"] == {"price_sensor": "invalid_price_source"}
     incomplete = await hass.config_entries.options.async_configure(form["flow_id"], {
         "price_sensor": SOURCE, "grid_power": "sensor.net_power",
@@ -120,7 +189,7 @@ async def test_existing_entry_keeps_registry_ids_and_can_choose_an_unpublished_s
     assert hass.states.get(decision).attributes["mode"] == "shadow"
     assert hass.states.get(decision).attributes["departure_deadline"] == deadline.isoformat()
     assert hass.states.get(override).state == "Pause"
-    assert hass.states.get(PRICES).state == "0"
+    assert hass.states.get(prices).state == "0"
     assert ir.async_get(hass).async_get_issue(DOMAIN, "select_price_sensor") is None
 
     await client.send_json_auto_id({"type": "lovelace/config", "url_path": "ev-charge-planner"})
@@ -131,6 +200,10 @@ async def test_existing_entry_keeps_registry_ids_and_can_choose_an_unpublished_s
     assert [row["entity"] for row in controls["entities"] if "entity" in row] == [override, old_helper]
     decision_card = next(card for card in view["cards"] if card["title"] == "Decision now")
     assert "Manual Override: Pause" in Template(decision_card["content"], hass).async_render()
+    history = next(card for card in view["cards"] if card["type"] == "history-graph")
+    assert history["entities"] == [decision, override]
+    preview = next(card for card in view["cards"] if card["title"] == "Grid price preview")
+    assert f"'{prices}'" in preview["content"]
 
 
 async def test_unplugged_sidebar_preview_and_options_reload(hass, freezer, hass_ws_client):

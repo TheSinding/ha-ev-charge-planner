@@ -12,4 +12,4 @@
 
 **Local verification:** `tests/test_current.py` exercises the public policy-plan-to-current decision with grid/reserve and Solar Surplus observations. The recovery regression reproduced `charge_now` at 5 A and 0 A before the fix; both cases now recommend a pause at 0 A and retain the observed applied current. The full local planner and in-process HA suite passed 74 tests after merging Full by and Manual Override into the worker branch. The current smoke test in `tests/test_home_assistant.py` uses synthetic telemetry and asserts zero service calls.
 
-**Verification gaps:** No live HA access or changes. Fabia's actual phase mapping, applied-limit semantics, report freshness, voltage bound, and equipment/vehicle caps still need verification against real sessions in the read-only rollout. No writer or watchdog was added or enabled by this ticket.
+**Verification gaps:** No live HA access or changes. The car's actual phase mapping, applied-limit semantics, report freshness, voltage bound, and equipment/vehicle caps still need verification against real sessions in the read-only rollout. No writer or watchdog was added or enabled by this ticket.

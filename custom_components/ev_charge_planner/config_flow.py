@@ -14,6 +14,7 @@ from homeassistant.helpers.selector import (
 import voluptuous as vol
 
 from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, DOMAIN
+from .writer import ActiveWriter
 
 POWER_KEYS = ("grid_power", "charger_power")
 SOLAR_CALIBRATION_KEYS = ("minimum_surplus_w", "solar_wall_kwh_per_percent")
@@ -45,16 +46,10 @@ class EVChargePlannerConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None):
         if self._async_current_entries():
             return self.async_abort(reason="already_configured")
-        errors = {}
         if user_input is not None:
-            if user_input["price_sensor"] in (
-                f"sensor.{DOMAIN}_grid_prices", f"sensor.{DOMAIN}_charge_decision",
-            ):
-                errors["price_sensor"] = "invalid_price_source"
-            else:
-                return self.async_create_entry(title="EV Charge Planner", data=user_input)
+            return self.async_create_entry(title="EV Charge Planner", data=user_input)
         return self.async_show_form(
-            step_id="user", errors=errors,
+            step_id="user",
             data_schema=vol.Schema({
                 vol.Required("battery"): _entity(),
                 vol.Required("at_home"): _entity(["binary_sensor", "device_tracker"]),
@@ -109,6 +104,13 @@ class EVChargePlannerOptionsFlow(OptionsFlowWithReload):
                     errors["base"] = "duplicate_current_sensor"
                 elif not _positive(user_input, CURRENT_CAP_KEYS):
                     errors["base"] = "invalid_current_caps"
+            if (
+                not errors
+                and current_keys.issubset(user_input) != current_keys.issubset(self.config_entry.options)
+                and ActiveWriter.from_config(self.config_entry.options.get("writer")) is not None
+            ):
+                # Preserve the binding without letting this form suspend or activate it.
+                errors["base"] = "writer_requires_current_configuration"
             for key in ("price_ceiling_dkk_per_kwh", "wall_kwh_per_percent"):
                 if key in user_input:
                     value = user_input[key]

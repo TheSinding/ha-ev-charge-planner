@@ -5,10 +5,15 @@ from datetime import UTC, datetime, time, timedelta
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.event import async_track_point_in_utc_time, async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
+from . import DOMAIN, price_source
 from .grid_prices import grid_price_slots, preview_price_window
+
+PRICES_UPDATED = f"{DOMAIN}_prices_updated"
 
 
 def _bounds(start, end):
@@ -19,34 +24,36 @@ def _priced_bounds(slot):
     return {**_bounds(slot.start, slot.end), "price_dkk_per_kwh": slot.price_dkk_per_kwh}
 
 
-class GridPriceSensor(SensorEntity):
-    """Share one normalized snapshot with the planners and sidebar."""
+class GridPriceFeed:
+    """Own the normalized snapshot for the entry, even with no display entity."""
 
-    _attr_name = "EV Charge Planner Grid Prices"
-    _attr_unique_id = "ev_charge_planner_grid_prices"
-    _attr_should_poll = False
-    _unrecorded_attributes = frozenset({"slots", "gaps", "coverage_window"})
-
-    def __init__(self, source, ceiling):
-        self._source = source
-        self._ceiling = ceiling
-        self._source_state = None
+    def __init__(self, hass, entry):
+        self.hass = hass
+        self._source = price_source(entry)
+        self._ceiling = entry.options.get("price_ceiling_dkk_per_kwh")
         self._cancel_refresh = None
-        self.slots = []
-        self.coverage_end = None
-        self.on_prices_updated = None
+        if self._source:
+            entry.async_on_unload(async_track_state_change_event(hass, self._source, self._source_changed))
+        entry.async_on_unload(self._cancel_timer)
+        self._refresh()
+
+    def _read_source(self):
+        if self._source is None:
+            return None
+        # Setup can select an unpublished ID that later belongs to a planner output.
+        source = er.async_get(self.hass).async_get(self._source)
+        if source is not None and source.platform == DOMAIN:
+            return None
+        return self.hass.states.get(self._source)
 
     @property
     def source_is_current(self):
-        return self._source is None or self.hass.states.get(self._source) is self._source_state
+        return self._read_source() is self._source_state
 
-    async def async_added_to_hass(self):
-        if self._source == self.entity_id:
-            self._source = None
-        if self._source:
-            self.async_on_remove(async_track_state_change_event(self.hass, self._source, self._refresh))
-        self.async_on_remove(self._cancel_timer)
-        self._refresh()
+    @callback
+    def _source_changed(self, _):
+        if not self.source_is_current:
+            self._refresh()
 
     @callback
     def _cancel_timer(self):
@@ -60,13 +67,13 @@ class GridPriceSensor(SensorEntity):
         self._refresh()
 
     @callback
-    def _refresh(self, _=None):
+    def _refresh(self):
         now = dt_util.utcnow()
         local_now = dt_util.as_local(now)
         tomorrow = local_now.date() + timedelta(days=1)
         midnight = datetime.combine(tomorrow, time.min, local_now.tzinfo).astimezone(UTC)
         boundary = datetime.combine(tomorrow + timedelta(days=1), time.min, local_now.tzinfo).astimezone(UTC)
-        self._source_state = self.hass.states.get(self._source) if self._source else None
+        self._source_state = self._read_source()
         records = []
         if self._source_state and self._source_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             for day in ("today", "tomorrow"):
@@ -90,8 +97,8 @@ class GridPriceSensor(SensorEntity):
         if covered_until < boundary:
             gaps.append(_bounds(covered_until, boundary))
         preview = preview_price_window(self.slots, now, self._ceiling)
-        self._attr_native_value = known_slots
-        self._attr_extra_state_attributes = {
+        self.known_slots = known_slots
+        self.attributes = {
             "mode": "shadow",
             "coverage_window": _bounds(now, boundary),
             "gaps": gaps,
@@ -102,6 +109,27 @@ class GridPriceSensor(SensorEntity):
         self._cancel_timer()
         wake = min(midnight, self.slots[0].end) if self.slots else midnight
         self._cancel_refresh = async_track_point_in_utc_time(self.hass, self._elapsed, wake)
-        self.async_write_ha_state()
-        if self.on_prices_updated is not None:
-            self.on_prices_updated()
+        async_dispatcher_send(self.hass, PRICES_UPDATED)
+
+
+class GridPriceSensor(SensorEntity):
+    """Display upcoming prices without owning their ingestion or refresh."""
+
+    _attr_name = "EV Charge Planner Grid Prices"
+    _attr_unique_id = "ev_charge_planner_grid_prices"
+    _attr_should_poll = False
+    _unrecorded_attributes = frozenset({"slots", "gaps", "coverage_window"})
+
+    def __init__(self, feed):
+        self._feed = feed
+
+    @property
+    def native_value(self):
+        return self._feed.known_slots
+
+    @property
+    def extra_state_attributes(self):
+        return self._feed.attributes
+
+    async def async_added_to_hass(self):
+        self.async_on_remove(async_dispatcher_connect(self.hass, PRICES_UPDATED, self.async_write_ha_state))

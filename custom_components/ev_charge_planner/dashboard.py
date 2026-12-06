@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+import re
 
 from homeassistant.components import frontend
 from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_YAML
@@ -11,7 +12,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.json import json_bytes, json_fragment
 
-from . import DOMAIN
+from . import DOMAIN, PLANNER_ENTITIES
 from .migration import LEGACY_VIEW_PATH, legacy_dashboard_references
 
 _LOGGER = logging.getLogger(__name__)
@@ -29,13 +30,12 @@ class PlannerDashboard(LovelaceYAML):
         config = await super().async_load(force)
         registry = er.async_get(self.hass)
         references = {}
-        for platform, suffix in (
-            ("sensor", "charge_decision"), ("sensor", "grid_prices"), ("select", "manual_override"),
-        ):
+        for platform, suffix in PLANNER_ENTITIES:
             unique_id = f"{DOMAIN}_{suffix}"
             if entity_id := registry.async_get_entity_id(platform, DOMAIN, unique_id):
                 references[f"{platform}.{unique_id}"] = entity_id
         references.update(legacy_dashboard_references(self.hass, self._entry))
+        entity_ids = re.compile(r"\b\w+\.\w+\b")
 
         def resolve(value):
             if isinstance(value, dict):
@@ -43,8 +43,7 @@ class PlannerDashboard(LovelaceYAML):
             if isinstance(value, list):
                 return [resolve(item) for item in value]
             if isinstance(value, str):
-                for default, actual in references.items():
-                    value = value.replace(default, actual)
+                return entity_ids.sub(lambda match: references.get(match[0], match[0]), value)
             return value
 
         config = resolve(config)

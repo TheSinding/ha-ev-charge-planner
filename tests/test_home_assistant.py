@@ -8,6 +8,7 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import ServiceRegistry
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
 from homeassistant.util.yaml import load_yaml
@@ -287,8 +288,15 @@ async def test_writer_protects_overloaded_phase_during_recovery(hass, freezer, a
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
-async def test_writer_starts_only_after_target_and_initial_limit_are_confirmed(hass):
+@pytest.mark.parametrize("display_enabled", [True, False], ids=["prices-enabled", "prices-disabled"])
+async def test_writer_starts_only_after_target_and_initial_limit_are_confirmed(hass, display_enabled):
+    if not display_enabled:
+        entry = er.async_get(hass).async_get_or_create(
+            "sensor", DOMAIN, "ev_charge_planner_grid_prices", disabled_by=er.RegistryEntryDisabler.USER,
+        )
     calls = await install_writer_smoke(hass)
+    if not display_enabled:
+        assert hass.states.get(entry.entity_id) is None
     assert calls == [("set_target", {"target_percent": 45})], hass.states.get(DECISION)
 
     hass.states.async_set(VEHICLE_TARGET, "45")
@@ -762,6 +770,47 @@ async def test_editing_or_clearing_routine_price_preserves_command_mode(hass, ac
     hass.states.async_set(VEHICLE_TARGET, "45")
     await hass.async_block_till_done()
     assert calls == ([("set_current", {"current_a": 6})] if active else [])
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("active", [False, True], ids=["shadow", "bound-writer"])
+async def test_current_inputs_can_only_be_cleared_in_shadow(hass, active):
+    await install_writer_smoke(hass, active=active)
+    entry, = hass.config_entries.async_entries(DOMAIN)
+
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(form["flow_id"], {"price_sensor": PRICE_SOURCE})
+    if active:
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"base": "writer_requires_current_configuration"}
+        assert entry.options["charger_current"] == CURRENT
+    else:
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        assert "charger_current" not in entry.options
+    assert hass.states.get(DECISION).attributes["mode"] == ("active" if active else "shadow")
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_configure_cannot_reactivate_a_dormant_writer(hass):
+    calls = await install_writer_smoke(hass)
+    entry, = hass.config_entries.async_entries(DOMAIN)
+    current_inputs = {key: value for key, value in entry.options.items() if key != "writer"}
+    # Model an entry saved by the old Configure flow with all current inputs removed.
+    hass.config_entries.async_update_entry(entry, options={"writer": WRITER})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    calls.clear()
+    assert hass.states.get(DECISION).attributes["mode"] == "shadow"
+
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(form["flow_id"], {
+        "price_sensor": PRICE_SOURCE, **current_inputs,
+    })
+    assert result["errors"] == {"base": "writer_requires_current_configuration"}
+    await hass.async_block_till_done()
+    assert hass.states.get(DECISION).attributes["mode"] == "shadow"
+    assert calls == []
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

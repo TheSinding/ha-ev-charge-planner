@@ -25,10 +25,10 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, MANUAL_OVERRIDE_CHANGED, price_source
+from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, MANUAL_OVERRIDE_CHANGED
 from .current import CurrentCaps, CurrentObservations, decide_current
 from .departure import DepartureRequest, DepartureTiming, plan_departure
-from .grid_price_sensor import GridPriceSensor
+from .grid_price_sensor import PRICES_UPDATED, GridPriceFeed, GridPriceSensor
 from .migration import full_by_entities
 from .planner import (
     ROUTINE_CHARGE_TARGET,
@@ -58,8 +58,8 @@ SAFETY_PAUSE_REASONS = {
 
 async def async_setup_entry(hass, entry, async_add_entities):
     """Add the shadow decision and grid price sensors."""
-    prices = GridPriceSensor(price_source(entry), entry.options.get("price_ceiling_dkk_per_kwh"))
-    async_add_entities([prices, DecisionSensor(entry, prices)])
+    prices = GridPriceFeed(hass, entry)
+    async_add_entities([GridPriceSensor(prices), DecisionSensor(entry, prices)])
 
 
 class DecisionSensor(SensorEntity):
@@ -140,16 +140,15 @@ class DecisionSensor(SensorEntity):
         if self._writer is not None:
             # Cached "on" is evidence to stop, never fresh readback to authorize charging.
             self._writer.was_running = self._read_state(self._writer.session_sensor) == STATE_ON
-        self._prices.on_prices_updated = self._decision_changed
-        self.async_on_remove(self._remove_price_updates)
+        self.async_on_remove(async_dispatcher_connect(self.hass, PRICES_UPDATED, self._decision_changed))
+        self.async_on_remove(self._cancel_routine_timer)
         self.async_on_remove(
             async_dispatcher_connect(self.hass, MANUAL_OVERRIDE_CHANGED, self._decision_changed)
         )
         self._refresh(dt_util.utcnow())
 
     @callback
-    def _remove_price_updates(self):
-        self._prices.on_prices_updated = None
+    def _cancel_routine_timer(self):
         if self._cancel_window_update is not None:
             self._cancel_window_update()
 

@@ -1,6 +1,6 @@
 # 10: Calibration from real shadow sessions
 
-**What to build:** Compare shadow recommendations with several real Fabia charging sessions and verify that the estimated energy and timing are suitable for later cutover.
+**What to build:** Compare shadow recommendations with several real EV charging sessions and verify that the estimated energy and timing are suitable for later cutover.
 
 **Blocked by:** 09 — Shadow deployment on the real HA instance.
 

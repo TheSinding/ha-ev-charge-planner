@@ -19,7 +19,7 @@ A Home Assistant custom integration for a car’s 45% Minimum Charge Reserve, So
 
    | Input | Local configuration |
    | --- | --- |
-   | Signed grid power | Net whole-home grid power **including** Fabia, positive for import and negative for export. Use a read-only Template helper to invert the sign if needed. |
+   | Signed grid power | Net whole-home grid power **including the car’s draw**, positive for import and negative for export. Use a read-only Template helper to invert the sign if needed. |
    | EV charging power | the car’s measured charging draw, positive while charging and zero when idle; exclude standby and other loads. |
    | Minimum Solar Surplus for a start | Set a locally measured, conservative minimum charging power in W. This is a start threshold, not a phase or headroom check. |
    | Calibrated wall energy per battery percentage point | Use charger-side kWh delivered divided by observed percentage points gained in a representative session (e.g. 4 kWh for 10 percentage points gives `0.4`). |
@@ -35,7 +35,7 @@ From 45% up to the 80% Routine Charge Target, the decision sensor prefers sustai
 
 ### Optional shadow current recommendations
 
-In **Configure**, fill in all seven current fields, or leave them blank to keep policy-only recommendations. No charger commands or automation changes are made either way.
+In a shadow installation, fill in all seven current fields in **Configure**, or leave them blank to keep policy-only recommendations. This does not enable charger commands or change automations. If a writer binding is already present, Configure cannot add or remove the current configuration; use the approved cutover or rollback process.
 
 | Input | Local configuration |
 | --- | --- |
@@ -58,7 +58,7 @@ Select any sensor whose `today` and `tomorrow` attributes are lists of records l
 
 Each record gives a start and exclusive end as ISO 8601 times with explicit UTC offsets (`Z` also works), and a finite numeric **final** price in DKK/kWh, including any applicable per-kWh charges and VAT. No provider, tariff lookup, separate service call, or additional markup is required. Zero and negative prices are valid. The planner uses actual instants, not list indices or a fixed day length. Bad timestamps, overlapping intervals, invalid prices, and unpublished or unavailable data leave gaps, not free energy.
 
-`sensor.ev_charge_planner_grid_prices` shows a count of upcoming known slots, with UTC bounds and `price_dkk_per_kwh` in its `slots` attribute. `coverage_window` covers at least through the end of tomorrow in Home Assistant’s local timezone, and `gaps` lists intervals without a known price. Source changes refresh this snapshot and both grid planners immediately. Use **Configure** to change the source on the same entry.
+The integration’s **EV Charge Planner Grid Prices** sensor (normally `sensor.ev_charge_planner_grid_prices`) shows a count of upcoming known slots, with UTC bounds and `price_dkk_per_kwh` in its `slots` attribute. `coverage_window` covers at least through the end of tomorrow in Home Assistant’s local timezone, and `gaps` lists intervals without a known price. Source changes refresh this snapshot and both grid planners immediately. Use **Configure** to change the source on the same entry.
 
 ### Upgrading an existing entry
 

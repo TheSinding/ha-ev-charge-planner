@@ -2,7 +2,7 @@
 
 from homeassistant.helpers import entity_registry as er
 
-from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, DOMAIN, FULL_BY
+from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, DOMAIN, FULL_BY, PLANNER_ENTITIES
 
 LEGACY_VIEW_PATH = "fabia"
 LEGACY_FULL_BY = "input_datetime.fabia_full_by"
@@ -32,9 +32,7 @@ def legacy_dashboard_references(hass, entry):
 
 async def async_migrate_v1(hass, entry):
     registry = er.async_get(hass)
-    for platform, suffix in (
-        ("sensor", "charge_decision"), ("sensor", "grid_prices"), ("select", "manual_override"),
-    ):
+    for platform, suffix in PLANNER_ENTITIES:
         if entity_id := registry.async_get_entity_id(platform, DOMAIN, f"fabia_{suffix}"):
             registry.async_update_entity(entity_id, new_unique_id=f"{DOMAIN}_{suffix}")
 

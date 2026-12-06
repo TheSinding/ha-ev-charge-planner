@@ -1,6 +1,6 @@
 # 13: Approved cutover to the Charge Controller
 
-**What to build:** In an agreed window, hand control of Fabia to the Charge Controller as the sole current writer, with an independent stop-only watchdog and a verified rollback path.
+**What to build:** In an agreed window, hand control of the car to the Charge Controller as the sole current writer, with an independent stop-only watchdog and a verified rollback path.
 
 **Blocked by:** 10 — Calibration from real shadow sessions; 11 — Active current writer, built but disabled; 12 — Stop-only watchdog; explicit operator approval.
 

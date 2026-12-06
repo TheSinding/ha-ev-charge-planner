@@ -8,6 +8,9 @@ if TYPE_CHECKING:
 
 DOMAIN = "ev_charge_planner"
 PLATFORMS = ["select", "sensor"]
+PLANNER_ENTITIES = (
+    ("sensor", "charge_decision"), ("sensor", "grid_prices"), ("select", "manual_override"),
+)
 MANUAL_OVERRIDE_CHANGED = f"{DOMAIN}_manual_override_changed"
 HOUSE_CURRENT_KEYS = ("house_current_l1", "house_current_l2", "house_current_l3")
 CURRENT_ENTITY_KEYS = (*HOUSE_CURRENT_KEYS, "charger_current")

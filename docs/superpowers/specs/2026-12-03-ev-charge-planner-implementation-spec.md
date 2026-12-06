@@ -4,9 +4,9 @@
 
 ## Problem Statement
 
-I want Fabia to charge at home as cheaply as possible without having to inspect prices or guess when to start. I pay for exporting surplus power, so using solar in the car can avoid both grid purchases and export costs. On ordinary days I want Fabia to work toward 80%, but I’m willing to wait when it is above 45%. For some departures I need 100% by a specific time, even if the remaining grid energy is expensive.
+I want the car to charge at home as cheaply as possible without having to inspect prices or guess when to start. I pay for exporting surplus power, so using solar in the car can avoid both grid purchases and export costs. On ordinary days I want the car to work toward 80%, but I’m willing to wait when it is above 45%. For some departures I need 100% by a specific time, even if the remaining grid energy is expensive.
 
-Home Assistant already has Fabia’s battery and connection data, Easee charging telemetry, the import and export readings, and the tariff-aware live grid price. The old charging automation points to an unavailable planning sensor. A different automation already limits current to protect the house’s electrical capacity. A replacement must not fight that limiter or make it harder to understand why the car is waiting, charging, or drawing less power than expected.
+Home Assistant already has the car’s battery and connection data, Easee charging telemetry, the import and export readings, and the tariff-aware live grid price. The old charging automation points to an unavailable planning sensor. A different automation already limits current to protect the house’s electrical capacity. A replacement must not fight that limiter or make it harder to understand why the car is waiting, charging, or drawing less power than expected.
 
 ## Solution
 
@@ -16,29 +16,29 @@ The first release runs in shadow mode: it reads HA and shows what it would do, b
 
 ## User Stories
 
-1. As Fabia’s driver, I want charging to start and stop automatically at home, so that I don’t have to manage every session.
-2. As Fabia’s driver, I want an explicit Automatic mode, so that I can hand control back to the planner after an override.
-3. As Fabia’s driver, I want Charge now to bypass cost-related waiting, so that I can prepare for an unexpected trip.
-4. As Fabia’s driver, I want Pause to prevent an automatic restart, so that my decision to stop charging is respected.
-5. As Fabia’s driver, I want to be warned when Pause puts a required departure at risk, so that I can decide whether to resume.
-6. As Fabia’s driver, I want to restore the 45% Minimum Charge Reserve without waiting for a cheap slot, so that the car remains useful on short notice.
-7. As Fabia’s driver, I want above-reserve charging to aim for 80% without treating it as urgent, so that the car can wait for solar or cheap grid power.
-8. As Fabia’s driver, I want a configurable routine grid price ceiling, so that an ordinary top-up doesn’t buy power I consider too expensive.
-9. As Fabia’s driver, I want routine charging above the reserve to use only Solar Surplus when no ceiling is set, so that the controller does not guess what I consider cheap.
-10. As the household energy user, I want usable Solar Surplus to go into Fabia, so that I can reduce paid exports and grid purchases.
+1. As the driver, I want charging to start and stop automatically at home, so that I don’t have to manage every session.
+2. As the driver, I want an explicit Automatic mode, so that I can hand control back to the planner after an override.
+3. As the driver, I want Charge now to bypass cost-related waiting, so that I can prepare for an unexpected trip.
+4. As the driver, I want Pause to prevent an automatic restart, so that my decision to stop charging is respected.
+5. As the driver, I want to be warned when Pause puts a required departure at risk, so that I can decide whether to resume.
+6. As the driver, I want to restore the 45% Minimum Charge Reserve without waiting for a cheap slot, so that the car remains useful on short notice.
+7. As the driver, I want above-reserve charging to aim for 80% without treating it as urgent, so that the car can wait for solar or cheap grid power.
+8. As the driver, I want a configurable routine grid price ceiling, so that an ordinary top-up doesn’t buy power I consider too expensive.
+9. As the driver, I want routine charging above the reserve to use only Solar Surplus when no ceiling is set, so that the controller does not guess what I consider cheap.
+10. As the household energy user, I want usable Solar Surplus to go into the car, so that I can reduce paid exports and grid purchases.
 11. As the household energy user, I want solar-only charging to wait for usable surplus and pause if the car can no longer charge without deliberate import, so that the system doesn’t quietly become a grid charge.
-12. As Fabia’s driver, I want to set a one-off Full by date and time in HA, so that I can request 100% for a trip without changing routine policy.
-13. As Fabia’s driver, I want Full by to expire after the departure, so that a one-off trip doesn’t leave the car routinely charging to 100%.
-14. As Fabia’s driver, I want a Required Full Departure to ignore the routine price ceiling, so that a high tariff doesn’t cause the car to miss the target.
-15. As Fabia’s driver, I want the remaining grid energy placed in the cheapest feasible slots before the deadline, so that even an expensive day costs as little as the available options allow.
-16. As Fabia’s driver, I want charging to split across separated windows when useful, so that the car can skip expensive periods.
-17. As Fabia’s driver, I want actual solar charging to reduce the remaining grid plan, so that the controller doesn’t buy energy the car already received.
-18. As Fabia’s driver, I want hard deadlines planned without assuming future sunshine, so that a cloudy day doesn’t invalidate the plan.
-19. As Fabia’s driver, I want the controller to act by the latest safe start when prices are missing or the car is falling behind, so that waiting for a better estimate doesn’t cause an avoidable missed departure.
-20. As Fabia’s driver, I want an infeasible deadline identified as such, so that I’m not told the car will be full when it cannot get there on time.
-21. As Fabia’s driver, I want start and finish estimates based on wall energy and achievable charging rates, so that an optimistic nameplate rating doesn’t start the car too late.
-22. As Fabia’s driver, I want the estimated grid cost and the underlying plan visible, so that I can see what a charging decision is likely to cost.
-23. As Fabia’s driver, I want missing prices and stale readings called out instead of shown as zero, so that I can distinguish an unavailable estimate from cheap energy.
+12. As the driver, I want to set a one-off Full by date and time in HA, so that I can request 100% for a trip without changing routine policy.
+13. As the driver, I want Full by to expire after the departure, so that a one-off trip doesn’t leave the car routinely charging to 100%.
+14. As the driver, I want a Required Full Departure to ignore the routine price ceiling, so that a high tariff doesn’t cause the car to miss the target.
+15. As the driver, I want the remaining grid energy placed in the cheapest feasible slots before the deadline, so that even an expensive day costs as little as the available options allow.
+16. As the driver, I want charging to split across separated windows when useful, so that the car can skip expensive periods.
+17. As the driver, I want actual solar charging to reduce the remaining grid plan, so that the controller doesn’t buy energy the car already received.
+18. As the driver, I want hard deadlines planned without assuming future sunshine, so that a cloudy day doesn’t invalidate the plan.
+19. As the driver, I want the controller to act by the latest safe start when prices are missing or the car is falling behind, so that waiting for a better estimate doesn’t cause an avoidable missed departure.
+20. As the driver, I want an infeasible deadline identified as such, so that I’m not told the car will be full when it cannot get there on time.
+21. As the driver, I want start and finish estimates based on wall energy and achievable charging rates, so that an optimistic nameplate rating doesn’t start the car too late.
+22. As the driver, I want the estimated grid cost and the underlying plan visible, so that I can see what a charging decision is likely to cost.
+23. As the driver, I want missing prices and stale readings called out instead of shown as zero, so that I can distinguish an unavailable estimate from cheap energy.
 24. As the household operator, I want a single owner of current adjustments, so that the solar and house-current logic do not compete.
 25. As the household operator, I want protection based on the busiest house phase and the equipment limits, so that rapid charging doesn’t overload the available headroom.
 26. As the household operator, I want charging to pause when even the 6 A minimum is not safe, so that a departure deadline or Charge now cannot bypass electrical limits.
@@ -46,13 +46,13 @@ The first release runs in shadow mode: it reads HA and shows what it would do, b
 28. As the household operator, I want automatic starts restricted to a verifiably connected car at home, so that a stale plan doesn’t send start requests in the wrong place.
 29. As the household operator, I want the vehicle’s own charge limit set before an automatic start, so that it can stop at the target if the controller goes offline.
 30. As the household operator, I want HA to stop a solar-only session if the controller fails, so that it doesn’t keep importing at the previous current.
-31. As Fabia’s driver, I want an already-running required-departure session to continue during a planner failure only if HA can still verify safe charging at its last applied limit, so that a software interruption doesn’t needlessly cancel a safe session.
+31. As the driver, I want an already-running required-departure session to continue during a planner failure only if HA can still verify safe charging at its last applied limit, so that a software interruption doesn’t needlessly cancel a safe session.
 32. As the household operator, I want to trial the controller without actuating the charger, so that I can review its decisions before handing over control.
 33. As the household operator, I want shadow and active modes clearly identified on the diagnostic dashboard, so that I know whether a recommendation is hypothetical.
 34. As the household operator, I want the diagnostic dashboard to explain the current decision, scheduled windows, and deadline risk, so that I can tell whether a waiting charger is behaving as intended.
 35. As the household operator, I want requested and applied current, three-phase measurements, the limiting constraint, heartbeat state, and last confirmed action visible, so that I can diagnose a stop or rate reduction.
 36. As the household operator, I want a safe rollback that restores the prior current writer only after the new controller stops issuing commands, so that a failed rollout cannot leave two writers active.
-37. As Fabia’s driver, I want a future phone-alarm source to feed the same departure interface only when 100% is explicitly intended, so that ordinary alarms do not silently create full-charge requests.
+37. As the driver, I want a future phone-alarm source to feed the same departure interface only when 100% is explicitly intended, so that ordinary alarms do not silently create full-charge requests.
 
 ## Implementation Decisions
 

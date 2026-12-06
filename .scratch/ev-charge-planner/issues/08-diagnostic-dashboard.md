@@ -1,6 +1,6 @@
 # 08: Diagnostic dashboard
 
-**What to build:** Use standard HA cards to understand why Fabia is waiting or charging, when it would finish, and what limits are binding.
+**What to build:** Use standard HA cards to understand why the car is waiting or charging, when it would finish, and what limits are binding.
 
 **Blocked by:** 03 — Routine grid top-up; 04 — Required Full Departure; 06 — Manual Override; 07 — Shadow current decision.
 

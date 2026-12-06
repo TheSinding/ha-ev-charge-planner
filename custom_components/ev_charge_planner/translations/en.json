@@ -57,6 +57,7 @@
       "same_power_sensor": "Select distinct grid and EV charging power sensors.",
       "invalid_solar_calibration": "Solar calibration values must be finite and greater than zero.",
       "incomplete_current_configuration": "Fill in all seven current fields or leave them all blank.",
+      "writer_requires_current_configuration": "While a charger writer is bound, Configure cannot add or remove the current configuration. Follow the approved cutover or rollback process instead.",
       "duplicate_current_sensor": "Select four distinct current sensors.",
       "invalid_current_caps": "Current caps and phase voltage must be finite and greater than zero.",
       "invalid_price_source": "Choose an upstream price sensor, not an EV Charge Planner output."
