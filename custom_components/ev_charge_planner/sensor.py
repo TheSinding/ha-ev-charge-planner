@@ -396,7 +396,8 @@ class DecisionSensor(SensorEntity):
             "reason": selected.reason,
             "safety_pause_reason": safety_pause_reason,
             "target_percent": selected.target_percent,
-            "battery_percent": observations.battery_percent,
+            # Lovelace's gauge treats null as zero but rejects a missing attribute.
+            **({"battery_percent": battery} if battery is not None else {}),
             "at_home": observations.at_home,
             "plugged_in": observations.plugged_in,
             "grid_power_w": observations.grid_power_w,

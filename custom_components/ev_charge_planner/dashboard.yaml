@@ -2,214 +2,379 @@ title: EV Charge Planner
 views:
   - title: Charging
     path: charging
-    cards:
-      - type: markdown
-        title: Decision now
-        content: |
-          {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
-          {% set mode = state_attr(decision, 'mode') %}
-          {% set writes = state_attr(decision, 'can_send_commands') %}
-          {% if not has_value(decision) %}
-          **EV decision unavailable.**
-          {% else %}
-          {% if mode == 'shadow' %}
-          **SHADOW — hypothetical recommendations**
-          {% elif mode == 'active' %}
-          **ACTIVE**
-          {% else %}
-          **Controller mode unavailable**
-          {% endif %}
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Car status
+            icon: mdi:ev-station
+          - type: markdown
+            title: Decision now
+            content: |
+              {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
+              {% set mode = state_attr(decision, 'mode') %}
+              {% set writes = state_attr(decision, 'can_send_commands') %}
+              {% if not has_value(decision) %}
+              **EV decision unavailable.**
+              {% else %}
+              {% if mode == 'shadow' %}
+              **SHADOW — hypothetical recommendations**
+              {% elif mode == 'active' %}
+              **ACTIVE**
+              {% else %}
+              **Controller mode unavailable**
+              {% endif %}
 
-          Charger commands: {{ 'enabled' if writes is sameas true else 'disabled' if writes is sameas false else 'unavailable' }}
+              Charger commands: {{ 'enabled' if writes is sameas true else 'disabled' if writes is sameas false else 'unavailable' }}
 
-          {% set policy_reason = state_attr(decision, 'reason') %}
-          {% set safety_pause_reason = state_attr(decision, 'safety_pause_reason') %}
-          **{{ states(decision) | replace('_', ' ') | capitalize }}** — {{ safety_pause_reason or policy_reason or 'No explanation available' }}
+              {% set policy_reason = state_attr(decision, 'reason') %}
+              {% set safety_pause_reason = state_attr(decision, 'safety_pause_reason') %}
+              **{{ states(decision) | replace('_', ' ') | capitalize }}** — {{ safety_pause_reason or policy_reason or 'No explanation available' }}
 
-          {% if safety_pause_reason and policy_reason %}
-          - Charging policy: {{ policy_reason }}
-          {% endif %}
-          - Manual Override: {{ state_attr(decision, 'manual_override') or 'Unavailable' }}
-          - Minimum Charge Reserve: {{ state_attr(decision, 'minimum_charge_reserve_percent') }}%
-          - Routine Charge Target: {{ state_attr(decision, 'routine_charge_target_percent') }}%
-          - Current target: {{ state_attr(decision, 'target_percent') }}%
-          - Next Full by: {{ (as_datetime(state_attr(decision, 'departure_deadline')) | as_local).strftime('%Y-%m-%d %H:%M %Z') if state_attr(decision, 'departure_deadline') else 'No active request' }}
-          {% endif %}
-      - type: entities
-        title: Planning controls
-        show_header_toggle: false
-        entities:
-          - entity: select.ev_charge_planner_manual_override
-          - entity: input_datetime.ev_charge_planner_full_by
-            name: Full by (optional)
-          - type: weblink
-            name: Edit routine grid price ceiling in EV Charge Planner integration options
-            url: /config/integrations
-      - type: markdown
-        title: Grid price preview
-        content: |
-          {% set prices = 'sensor.ev_charge_planner_grid_prices' %}
-          {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
-          {% set window = state_attr(prices, 'preview_window') %}
-          {% set ceiling = state_attr(prices, 'routine_price_ceiling_dkk_per_kwh') %}
-          {% set known = state_attr(prices, 'slots') | default([], true) | rejectattr('price_dkk_per_kwh', 'none') | list %}
-          {% macro local_time(value) -%}
-            {{ (as_datetime(value) | as_local).strftime('%d %b %H:%M %Z') }}
-          {%- endmacro %}
-          {% if window %}
-          **{{ 'Cheapest window preview (no routine price ceiling)' if ceiling is none else 'Cheapest window within the routine price ceiling' }}**
+              {% if safety_pause_reason and policy_reason %}
+              - Charging policy: {{ policy_reason }}
+              {% endif %}
+              {% if state_attr(decision, 'battery_percent') is not number %}
+              - Battery: Unavailable
+              {% endif %}
+              - Manual Override: {{ state_attr(decision, 'manual_override') or 'Unavailable' }}
+              - Minimum Charge Reserve: {{ state_attr(decision, 'minimum_charge_reserve_percent') }}% · Routine Charge Target: {{ state_attr(decision, 'routine_charge_target_percent') }}%
+              - Current target: {{ state_attr(decision, 'target_percent') }}%
+              {% endif %}
+          - type: gauge
+            entity: sensor.ev_charge_planner_charge_decision
+            attribute: battery_percent
+            name: Battery
+            unit: '%'
+            min: 0
+            max: 100
+            severity:
+              red: 0
+              yellow: 45
+              green: 80
+            tap_action: &no_action {action: none}
+          - type: custom:bubble-card
+            card_type: button
+            button_type: state
+            entity: sensor.ev_charge_planner_charge_decision
+            name: Connection
+            icon: mdi:ev-plug-type2
+            state_content: >-
+              {% set home = state_attr(entity, 'at_home') %}
+              {% set plug = state_attr(entity, 'plugged_in') %}
+              {{ 'At home' if home is sameas true else 'Away' if home is sameas false else 'Location unverified' }} ·
+              {{ 'Plugged in' if plug is sameas true else 'Unplugged' if plug is sameas false else 'Plug connection unverified' }}
+            tap_action: *no_action
+            double_tap_action: *no_action
+            hold_action: *no_action
+            button_action: &no_button_actions
+              tap_action: *no_action
+              double_tap_action: *no_action
+              hold_action: *no_action
+          - type: custom:bubble-card
+            card_type: button
+            button_type: state
+            entity: sensor.ev_charge_planner_charge_decision
+            name: Charging status
+            icon: mdi:lightning-bolt
+            state_content: >-
+              {% set power = state_attr(entity, 'charger_power_w') %}
+              {% if power == 0 %}Not charging
+              {% elif power is number and power > 0 and state_attr(entity, 'at_home') is sameas true and state_attr(entity, 'plugged_in') is sameas true %}Charging · {{ '%g' | format(power) }} W
+              {% else %}Unverified{% endif %}
+            tap_action: *no_action
+            double_tap_action: *no_action
+            hold_action: *no_action
+            button_action: *no_button_actions
+      - type: grid
+        cards:
+          - type: heading
+            heading: Grid prices
+            icon: mdi:chart-line
+          - type: markdown
+            title: Grid price preview
+            content: |
+              {% set prices = 'sensor.ev_charge_planner_grid_prices' %}
+              {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
+              {% set window = state_attr(prices, 'preview_window') %}
+              {% set ceiling = state_attr(prices, 'routine_price_ceiling_dkk_per_kwh') %}
+              {% set known = state_attr(prices, 'slots') | default([], true) | rejectattr('price_dkk_per_kwh', 'none') | list %}
+              {% macro local_time(value) -%}
+                {{ (as_datetime(value) | as_local).strftime('%d %b %H:%M %Z') }}
+              {%- endmacro %}
+              {% if window %}
+              {% set battery = state_attr(decision, 'battery_percent') %}
+              {% if state_attr(decision, 'at_home') is sameas true and state_attr(decision, 'plugged_in') is sameas false and battery is number
+                    and state_attr(decision, 'minimum_charge_reserve_percent') <= battery < state_attr(decision, 'routine_charge_target_percent') %}
+              {% if now() < as_datetime(window.start) %}
+              **Plug in before {{ local_time(window.start) }}** to be connected for this window.
+              {% elif now() < as_datetime(window.end) %}
+              **The cheap window is open until {{ local_time(window.end) }}.** Plug in to be connected for the rest of it.
+              {% endif %}
+              {% endif %}
 
-          {{ local_time(window.start) }} → {{ local_time(window.end) }} · {{ '%g' | format(window.price_dkk_per_kwh) }} DKK/kWh
+              **{{ 'Cheapest window preview (no routine price ceiling)' if ceiling is none else 'Cheapest window within the routine price ceiling' }}**
 
-          {% set battery = state_attr(decision, 'battery_percent') %}
-          {% if state_attr(decision, 'at_home') is sameas true and state_attr(decision, 'plugged_in') is sameas false and battery is number
-                and state_attr(decision, 'minimum_charge_reserve_percent') <= battery < state_attr(decision, 'routine_charge_target_percent') %}
-          {% if now() < as_datetime(window.start) %}
-          **Plug in before {{ local_time(window.start) }}** to be connected for this window.
-          {% elif now() < as_datetime(window.end) %}
-          **The cheap window is open until {{ local_time(window.end) }}.** Plug in to be connected for the rest of it.
-          {% endif %}
-          {% endif %}
-          {% elif not known %}
-          **No known future prices.** Check the configured sensor or wait for publication.
-          {% else %}
-          **No known future slot meets the routine price ceiling.**
-          {% endif %}
+              {{ local_time(window.start) }} → {{ local_time(window.end) }} · {{ '%g' | format(window.price_dkk_per_kwh) }} DKK/kWh
+              {% elif not known %}
+              **No known future prices.** Check the configured sensor or wait for publication.
+              {% else %}
+              **No known future slot meets the routine price ceiling.**
+              {% endif %}
+              {% if ceiling is number %}
 
-          Informational only — not a charging plan or start recommendation.
+              Routine ceiling: {{ '%g' | format(ceiling) }} DKK/kWh
+              {% endif %}
 
-          {% if known %}
-          {% set values = known | map(attribute='price_dkk_per_kwh') | list %}
-          {% set low = values | min %}
-          {% set high = values | max %}
-          {% set gaps = state_attr(prices, 'gaps') or [] %}
-          **Price timeline** (relative prices, left to right; gaps compressed)
+              Informational only — not a charging plan or start recommendation. Blank price intervals are unknown.
+          - type: custom:apexcharts-card
+            graph_span: 49h
+            span:
+              start: minute
+            update_interval: 1min
+            header:
+              show: true
+              title: Upcoming grid prices
+              standard_format: true
+            now:
+              show: true
+              label: Now
+            apex_config:
+              chart:
+                height: 245
+              xaxis:
+                labels:
+                  datetimeUTC: false
+              yaxis:
+                title:
+                  text: DKK/kWh
+              tooltip:
+                shared: false
+            series:
+              - entity: sensor.ev_charge_planner_grid_prices
+                name: Price
+                unit: DKK/kWh
+                type: line
+                curve: straight
+                stroke_width: 2
+                extend_to: false
+                data_generator: |
+                  const points = [];
+                  let lastEnd;
+                  // Slots are sorted, non-overlapping UTC intervals. Null breaks the line.
+                  for (const slot of entity.attributes.slots ?? []) {
+                    const price = slot.price_dkk_per_kwh;
+                    if (!Number.isFinite(price)) continue;
+                    const from = Math.max(Date.parse(slot.start), +start);
+                    const to = Math.min(Date.parse(slot.end), +end);
+                    if (from >= to) continue;
+                    if (lastEnd !== undefined && lastEnd < from) points.push([lastEnd, null]);
+                    // Hold the price through the last millisecond of this exclusive interval.
+                    points.push([from, price], [to - 1, price]);
+                    lastEnd = to;
+                  }
+                  if (lastEnd !== undefined) points.push([lastEnd, null]);
+                  return points;
+              - entity: sensor.ev_charge_planner_grid_prices
+                name: Preview window
+                unit: DKK/kWh
+                type: line
+                curve: straight
+                color: var(--success-color)
+                stroke_width: 5
+                extend_to: false
+                data_generator: |
+                  const window = entity.attributes.preview_window;
+                  if (!window) return [];
+                  const from = Math.max(Date.parse(window.start), +start);
+                  const to = Math.min(Date.parse(window.end), +end);
+                  return from < to ? [[from, window.price_dkk_per_kwh], [to - 1, window.price_dkk_per_kwh]] : [];
+              - entity: sensor.ev_charge_planner_grid_prices
+                name: Routine ceiling
+                unit: DKK/kWh
+                type: line
+                curve: straight
+                color: var(--secondary-text-color)
+                stroke_width: 1
+                stroke_dash: 5
+                extend_to: false
+                data_generator: |
+                  const ceiling = entity.attributes.routine_price_ceiling_dkk_per_kwh;
+                  return Number.isFinite(ceiling) ? [[+start, ceiling], [+end, ceiling]] : [];
+      - type: grid
+        cards:
+          - type: heading
+            heading: Planning
+            icon: mdi:calendar-clock
+          - type: custom:bubble-card
+            card_type: select
+            entity: select.ev_charge_planner_manual_override
+            name: Manual Override
+            icon: mdi:tune-variant
+            state_content: state
+          - type: entities
+            title: Planning controls
+            show_header_toggle: false
+            entities:
+              - entity: input_datetime.ev_charge_planner_full_by
+                name: Full by (optional)
+              - type: weblink
+                name: Edit routine grid price ceiling in integration options
+                url: /config/integrations
+          - type: markdown
+            title: Schedule and cost
+            content: |
+              {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
+              {% macro local_time(attribute, missing='Unavailable') -%}
+                {% set value = state_attr(decision, attribute) %}
+                {{ (as_datetime(value) | as_local).strftime('%d %b %H:%M %Z') if value else missing }}
+              {%- endmacro %}
+              {% if not has_value(decision) %}
+              **EV plan unavailable.**
+              {% else %}
+              {% set full_by = state_attr(decision, 'departure_deadline') %}
+              {% set cost = state_attr(decision, 'estimated_grid_cost_dkk' if full_by else 'estimated_priced_windows_cost_dkk') %}
+              - **Full by:** {{ local_time('departure_deadline', 'No active request') }}
+              - Estimated next start: {{ local_time('next_start') }}
+              - Estimated finish: {{ local_time('predicted_finish') }}
+              - Estimated grid cost: {{ ('%.2f DKK' | format(cost)) if cost is number else 'Unknown' }}{{ ' (priced windows only)' if cost is number and not full_by else '' }}
+              {% if full_by and state_attr(decision, 'deadline_infeasible') is sameas true %}
+              - **Departure at risk — estimated infeasible**
+              {% endif %}
+              {% endif %}
+  - title: Diagnostics
+    path: diagnostics
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Plan details
+            icon: mdi:clipboard-text-outline
+          - type: markdown
+            title: Upcoming plan
+            content: |
+              {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
+              {% macro local_time(value) -%}
+                {{ (as_datetime(value) | as_local).strftime('%Y-%m-%d %H:%M %Z') if value else 'Unavailable' }}
+              {%- endmacro %}
+              {% macro amount(value, unit, missing='Unavailable') -%}
+                {{ ('%.2f' | format(value)) ~ ' ' ~ unit if value is number else missing }}
+              {%- endmacro %}
+              {% if not has_value(decision) %}
+              **EV plan unavailable.**
+              {% else %}
+              {% if state_attr(decision, 'mode') == 'shadow' %}
+              **SHADOW — all windows and estimates are hypothetical.**
+              {% endif %}
+              {% set full_by = state_attr(decision, 'departure_deadline') %}
+              {% set windows = state_attr(decision, 'departure_windows' if full_by else 'windows') or [] %}
+              {% set covered = state_attr(decision, 'price_coverage_complete') %}
+              {% set cost = state_attr(decision, 'estimated_grid_cost_dkk' if full_by else 'estimated_priced_windows_cost_dkk') %}
+              {% set remaining = state_attr(decision, 'energy_needed_kwh' if full_by else 'estimated_energy_needed_kwh') %}
+              {% set grid = state_attr(decision, 'grid_power_w') %}
+              {% set charger = state_attr(decision, 'charger_power_w') %}
+              {% set connected = state_attr(decision, 'at_home') and state_attr(decision, 'plugged_in') %}
+              {% set solar_draw = [0, charger - [0, grid] | max] | max if connected and grid is number and charger is number and charger >= 0 else none %}
+              **Measured progress**
 
-          `▁` lower · `▄` mid · `█` higher · `−` negative · `◆` preview window · `·` missing
+              - Observed battery: {{ amount(state_attr(decision, 'battery_percent'), '%') }}
+              - Solar-covered charger power: {{ amount(solar_draw, 'W') }} (instantaneous estimate from grid and charger meters, not accumulated solar kWh)
 
-          {% for row in ((known + gaps) | sort(attribute='start') | batch(16)) %}
-          - {{ local_time(row[0].start) }} → {{ local_time(row[-1].end) }}: `{% for segment in row -%}
-            {%- set price = segment.price_dkk_per_kwh | default(none) -%}
-            {{ '·' if price is none else '◆' if window and window.start <= segment.start < window.end else '−' if price < 0 else '▄' if low == high else '▁' if price <= (2 * (low / 3) + high / 3) else '█' if price >= (low / 3 + 2 * (high / 3)) else '▄' }}
-          {%- endfor %}`
-          {% endfor %}
-          {% endif %}
-      - type: markdown
-        title: Upcoming plan
-        content: |
-          {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
-          {% macro local_time(value) -%}
-            {{ (as_datetime(value) | as_local).strftime('%Y-%m-%d %H:%M %Z') if value else 'Unavailable' }}
-          {%- endmacro %}
-          {% macro amount(value, unit, missing='Unavailable') -%}
-            {{ ('%.2f' | format(value)) ~ ' ' ~ unit if value is number else missing }}
-          {%- endmacro %}
-          {% if not has_value(decision) %}
-          **EV plan unavailable.**
-          {% else %}
-          {% if state_attr(decision, 'mode') == 'shadow' %}
-          **SHADOW — all windows and estimates are hypothetical.**
-          {% endif %}
-          {% set full_by = state_attr(decision, 'departure_deadline') %}
-          {% set windows = state_attr(decision, 'departure_windows' if full_by else 'windows') or [] %}
-          {% set covered = state_attr(decision, 'price_coverage_complete') %}
-          {% set cost = state_attr(decision, 'estimated_grid_cost_dkk' if full_by else 'estimated_priced_windows_cost_dkk') %}
-          {% set remaining = state_attr(decision, 'energy_needed_kwh' if full_by else 'estimated_energy_needed_kwh') %}
-          {% set grid = state_attr(decision, 'grid_power_w') %}
-          {% set charger = state_attr(decision, 'charger_power_w') %}
-          {% set connected = state_attr(decision, 'at_home') and state_attr(decision, 'plugged_in') %}
-          {% set solar_draw = [0, charger - [0, grid] | max] | max if connected and grid is number and charger is number and charger >= 0 else none %}
-          **Measured progress**
+              **Grid plan**
 
-          - Observed battery: {{ amount(state_attr(decision, 'battery_percent'), '%') }}
-          - Solar-covered charger power: {{ amount(solar_draw, 'W') }} (instantaneous estimate from grid and charger meters, not accumulated solar kWh)
+              - Remaining wall energy: {{ amount(remaining if remaining is not none else state_attr(decision, 'remaining_wall_kwh'), 'kWh') }}
+              - Estimated next start: {{ local_time(state_attr(decision, 'next_start')) }}
+              - Estimated finish: {{ local_time(state_attr(decision, 'predicted_finish')) }}
+              - Planned grid energy: {{ amount(state_attr(decision, 'planned_grid_kwh'), 'kWh', 'No selected windows') }}
+              - Estimated grid cost: {{ amount(cost, 'DKK', 'Unknown') }}{{ ' (priced windows only)' if cost is number and not full_by else '' }}
+              - {{ 'Price coverage complete' if covered is sameas true else 'Incomplete price coverage' if covered is sameas false else 'Plan price coverage unavailable' }}
+              {% if full_by %}
+              {% set risk = state_attr(decision, 'deadline_infeasible') %}
+              - Latest safe start: {{ local_time(state_attr(decision, 'latest_safe_start')) }}
+              - {{ '**Departure at risk — estimated infeasible**' if risk is sameas true else 'Departure not estimated infeasible (no guarantee)' if risk is sameas false else 'Departure risk unknown' }}
+              {% endif %}
 
-          **Grid plan**
+              **Selected grid windows**
+              {% for window in windows %}
+              - {{ local_time(window.start) }} → {{ local_time(window.end) }}: {{ amount(window.price_dkk_per_kwh, 'DKK/kWh', 'Unknown price') }}
+              {% else %}
+              No selected grid windows.
+              {% endfor %}
+              {% endif %}
 
-          - Remaining wall energy: {{ amount(remaining if remaining is not none else state_attr(decision, 'remaining_wall_kwh'), 'kWh') }}
-          - Estimated next start: {{ local_time(state_attr(decision, 'next_start')) }}
-          - Estimated finish: {{ local_time(state_attr(decision, 'predicted_finish')) }}
-          - Planned grid energy: {{ amount(state_attr(decision, 'planned_grid_kwh'), 'kWh', 'No selected windows') }}
-          - Estimated grid cost: {{ amount(cost, 'DKK', 'Unknown') }}{{ ' (priced windows only)' if cost is number and not full_by else '' }}
-          - {{ 'Price coverage complete' if covered is sameas true else 'Incomplete price coverage' if covered is sameas false else 'Plan price coverage unavailable' }}
-          {% if full_by %}
-          {% set risk = state_attr(decision, 'deadline_infeasible') %}
-          - Latest safe start: {{ local_time(state_attr(decision, 'latest_safe_start')) }}
-          - {{ '**Departure at risk — estimated infeasible**' if risk is sameas true else 'Departure not estimated infeasible (no guarantee)' if risk is sameas false else 'Departure risk unknown' }}
-          {% endif %}
-
-          **Selected grid windows**
-          {% for window in windows %}
-          - {{ local_time(window.start) }} → {{ local_time(window.end) }}: {{ amount(window.price_dkk_per_kwh, 'DKK/kWh', 'Unknown price') }}
-          {% else %}
-          No selected grid windows.
-          {% endfor %}
-          {% endif %}
-
-          **Unavailable price intervals (published price horizon)**
-          {% if has_value('sensor.ev_charge_planner_grid_prices') %}
-          {% for gap in state_attr('sensor.ev_charge_planner_grid_prices', 'gaps') or [] %}
-          - {{ local_time(gap.start) }} → {{ local_time(gap.end) }}
-          {% else %}
-          No price gaps in the published horizon.
-          {% endfor %}
-          {% else %}
-          Grid price data unavailable.
-          {% endif %}
-      - type: markdown
-        title: Current and safety
-        content: |
-          {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
-          {% macro reading(value, unit) -%}
-            {{ ('%g' | format(value)) ~ unit if value is number else 'Unavailable' }}
-          {%- endmacro %}
-          {% macro connected(value) -%}
-            {{ 'Yes' if value is sameas true else 'No' if value is sameas false else 'Unverified' }}
-          {%- endmacro %}
-          {% set shadow = state_attr(decision, 'mode') == 'shadow' %}
-          {% set fallback = 'Not applicable in shadow' if shadow else 'Unavailable' %}
-          {% set watchdog = states('automation.ev_charge_planner_stop_only_watchdog') %}
-          {% set heartbeat = state_attr(decision, 'heartbeat') %}
-          {% set reported = as_timestamp(heartbeat, none) %}
-          {% set heartbeat_status = 'fresh' if reported is not none and 0 <= as_timestamp(now()) - reported <= 30 else 'expired or invalid' %}
-          - Heartbeat: {{ fallback if reported is none else heartbeat_status ~ ' (' ~ heartbeat ~ ')' }}
-          {% set armed = watchdog == 'on' and is_state('input_boolean.ev_charge_planner_watchdog_armed', 'on') %}
-          - Watchdog: {{ 'armed' if armed else 'disabled' if watchdog in ['on', 'off'] else fallback }}
-          {% if not has_value(decision) %}
-          **EV telemetry unavailable.**
-          {% else %}
-          {% set phases = state_attr(decision, 'house_phase_a') or [none, none, none] %}
-          {% set stale = state_attr(decision, 'stale_meter_inputs') or [] %}
-          {% if shadow %}
-          **SHADOW — requested current is hypothetical; applied current is observed.**
-          {% endif %}
-          - At home: {{ connected(state_attr(decision, 'at_home')) }}
-          - Plugged in: {{ connected(state_attr(decision, 'plugged_in')) }}
-          - Battery: {{ reading(state_attr(decision, 'battery_percent'), '%') }}
-          - Charger power: {{ reading(state_attr(decision, 'charger_power_w'), ' W') }}
-          - Signed grid power: {{ reading(state_attr(decision, 'grid_power_w'), ' W') }} (− export, + import)
-          - Solar Surplus: {{ reading(state_attr(decision, 'solar_surplus_w'), ' W') }}
-          {% for value in phases %}
-          - House L{{ loop.index }}: {{ reading(value, ' A') }}
-          {% endfor %}
-          - Requested current: {{ reading(state_attr(decision, 'requested_current_a'), ' A') }}
-          - Applied current: {{ reading(state_attr(decision, 'applied_current_a'), ' A') }}
-          - Binding constraint: {{ (state_attr(decision, 'current_binding_constraint') or 'Unavailable') | replace('_', ' ') }}
-          - Stale inputs: {{ stale | join(', ') if stale else 'None reported; unverified readings are marked unavailable' }}
-          - Last confirmed action or stop reason: {{ state_attr(decision, 'last_confirmed_action') or fallback }}
-          {% if state_attr(decision, 'command_error') %}
-          - Command error: {{ state_attr(decision, 'command_error') }}
-          {% endif %}
-          {% endif %}
-      - type: history-graph
-        title: Recommendation and override history
-        hours_to_show: 24
-        entities:
-          - sensor.ev_charge_planner_charge_decision
-          - select.ev_charge_planner_manual_override
-      - type: logbook
-        title: Decision transitions
-        hours_to_show: 24
-        entities:
-          - sensor.ev_charge_planner_charge_decision
-          - select.ev_charge_planner_manual_override
+              **Unavailable price intervals (published price horizon)**
+              {% if has_value('sensor.ev_charge_planner_grid_prices') %}
+              {% for gap in state_attr('sensor.ev_charge_planner_grid_prices', 'gaps') or [] %}
+              - {{ local_time(gap.start) }} → {{ local_time(gap.end) }}
+              {% else %}
+              No price gaps in the published horizon.
+              {% endfor %}
+              {% else %}
+              Grid price data unavailable.
+              {% endif %}
+      - type: grid
+        cards:
+          - type: heading
+            heading: Telemetry and safety
+            icon: mdi:shield-check-outline
+          - type: markdown
+            title: Current and safety
+            content: |
+              {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
+              {% macro reading(value, unit) -%}
+                {{ ('%g' | format(value)) ~ unit if value is number else 'Unavailable' }}
+              {%- endmacro %}
+              {% macro connected(value) -%}
+                {{ 'Yes' if value is sameas true else 'No' if value is sameas false else 'Unverified' }}
+              {%- endmacro %}
+              {% set shadow = state_attr(decision, 'mode') == 'shadow' %}
+              {% set fallback = 'Not applicable in shadow' if shadow else 'Unavailable' %}
+              {% set watchdog = states('automation.ev_charge_planner_stop_only_watchdog') %}
+              {% set heartbeat = state_attr(decision, 'heartbeat') %}
+              {% set reported = as_timestamp(heartbeat, none) %}
+              {% set heartbeat_status = 'fresh' if reported is not none and 0 <= as_timestamp(now()) - reported <= 30 else 'expired or invalid' %}
+              - Heartbeat: {{ fallback if reported is none else heartbeat_status ~ ' (' ~ heartbeat ~ ')' }}
+              {% set armed = watchdog == 'on' and is_state('input_boolean.ev_charge_planner_watchdog_armed', 'on') %}
+              - Watchdog: {{ 'armed' if armed else 'disabled' if watchdog in ['on', 'off'] else fallback }}
+              {% if not has_value(decision) %}
+              **EV telemetry unavailable.**
+              {% else %}
+              {% set phases = state_attr(decision, 'house_phase_a') or [none, none, none] %}
+              {% set stale = state_attr(decision, 'stale_meter_inputs') or [] %}
+              {% if shadow %}
+              **SHADOW — requested current is hypothetical; applied current is observed.**
+              {% endif %}
+              - At home: {{ connected(state_attr(decision, 'at_home')) }}
+              - Plugged in: {{ connected(state_attr(decision, 'plugged_in')) }}
+              - Battery: {{ reading(state_attr(decision, 'battery_percent'), '%') }}
+              - Charger power: {{ reading(state_attr(decision, 'charger_power_w'), ' W') }}
+              - Signed grid power: {{ reading(state_attr(decision, 'grid_power_w'), ' W') }} (− export, + import)
+              - Solar Surplus: {{ reading(state_attr(decision, 'solar_surplus_w'), ' W') }}
+              {% for value in phases %}
+              - House L{{ loop.index }}: {{ reading(value, ' A') }}
+              {% endfor %}
+              - Requested current: {{ reading(state_attr(decision, 'requested_current_a'), ' A') }}
+              - Applied current: {{ reading(state_attr(decision, 'applied_current_a'), ' A') }}
+              - Binding constraint: {{ (state_attr(decision, 'current_binding_constraint') or 'Unavailable') | replace('_', ' ') }}
+              - Stale inputs: {{ stale | join(', ') if stale else 'None reported; unverified readings are marked unavailable' }}
+              - Last confirmed action or stop reason: {{ state_attr(decision, 'last_confirmed_action') or fallback }}
+              {% if state_attr(decision, 'command_error') %}
+              - Command error: {{ state_attr(decision, 'command_error') }}
+              {% endif %}
+              {% endif %}
+          - type: history-graph
+            title: Recommendation and override history
+            hours_to_show: 24
+            entities:
+              - sensor.ev_charge_planner_charge_decision
+              - select.ev_charge_planner_manual_override
+          - type: logbook
+            title: Decision transitions
+            hours_to_show: 24
+            entities:
+              - sensor.ev_charge_planner_charge_decision
+              - select.ev_charge_planner_manual_override

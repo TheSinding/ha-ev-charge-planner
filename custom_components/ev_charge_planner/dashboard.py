@@ -1,4 +1,4 @@
-"""Register the bundled native Home Assistant dashboard for this entry."""
+"""Register the bundled Home Assistant dashboard for this entry."""
 
 import logging
 from pathlib import Path

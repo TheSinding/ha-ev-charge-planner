@@ -1,6 +1,9 @@
 """Exercise the configured price feed through public Home Assistant seams."""
 
 from datetime import timedelta
+import json
+from shutil import which
+import subprocess
 from unittest.mock import patch
 
 import pytest
@@ -194,16 +197,26 @@ async def test_existing_entry_keeps_registry_ids_and_can_choose_an_unpublished_s
 
     await client.send_json_auto_id({"type": "lovelace/config", "url_path": "ev-charge-planner"})
     config = (await client.receive_json())["result"]
-    view, = config["views"]
-    assert view["path"] == "fabia"  # Preserve bookmarked v1 dashboard URLs.
-    controls = next(card for card in view["cards"] if card["title"] == "Planning controls")
-    assert [row["entity"] for row in controls["entities"] if "entity" in row] == [override, old_helper]
-    decision_card = next(card for card in view["cards"] if card["title"] == "Decision now")
+    charging, diagnostics = config["views"]
+    assert charging["path"] == "fabia"  # Preserve bookmarked v1 dashboard URLs.
+    cards = [card for section in charging["sections"] for card in section["cards"]]
+    controls = next(card for card in cards if card.get("title") == "Planning controls")
+    assert [row["entity"] for row in controls["entities"] if "entity" in row] == [old_helper]
+    select = next(card for card in cards if card.get("card_type") == "select")
+    assert select["entity"] == override
+    gauge = next(card for card in cards if card["type"] == "gauge")
+    assert gauge["entity"] == decision
+    statuses = [card for card in cards if card.get("card_type") == "button"]
+    assert {card["entity"] for card in statuses} == {decision}
+    decision_card = next(card for card in cards if card.get("title") == "Decision now")
     assert "Manual Override: Pause" in Template(decision_card["content"], hass).async_render()
-    history = next(card for card in view["cards"] if card["type"] == "history-graph")
+    history = next(card for section in diagnostics["sections"] for card in section["cards"]
+                   if card["type"] == "history-graph")
     assert history["entities"] == [decision, override]
-    preview = next(card for card in view["cards"] if card["title"] == "Grid price preview")
+    preview = next(card for card in cards if card.get("title") == "Grid price preview")
     assert f"'{prices}'" in preview["content"]
+    chart = next(card for card in cards if card["type"] == "custom:apexcharts-card")
+    assert {series["entity"] for series in chart["series"]} == {prices}
 
 
 async def test_unplugged_sidebar_preview_and_options_reload(hass, freezer, hass_ws_client):
@@ -221,7 +234,8 @@ async def test_unplugged_sidebar_preview_and_options_reload(hass, freezer, hass_
 
     async def card():
         config = await request("lovelace/config", url_path="ev-charge-planner")
-        preview = next(card for card in config["views"][0]["cards"] if card["title"] == "Grid price preview")
+        preview = next(card for section in config["views"][0]["sections"] for card in section["cards"]
+                       if card.get("title") == "Grid price preview")
         assert preview["type"] == "markdown"
         return Template(preview["content"], hass).async_render(parse_result=False)
 
@@ -243,7 +257,7 @@ async def test_unplugged_sidebar_preview_and_options_reload(hass, freezer, hass_
         assert "Plug in before" in text
         assert "02:30 CEST" in text and "02:00 CET" in text
         assert "-0.5 DKK/kWh" in text
-        assert "◆" in text and "·" in text
+        assert "Blank price intervals are unknown" in text
         assert hass.states.get(DECISION).state == "would_wait"
         assert hass.states.get(DECISION).attributes.get("next_start") is None
 
@@ -270,3 +284,54 @@ async def test_unplugged_sidebar_preview_and_options_reload(hass, freezer, hass_
         assert [path for path, panel in panels.items() if panel["title"] == "EV Charge Planner"] == ["ev-charge-planner"]
         assert len(hass.config_entries.async_entries(DOMAIN)) == 1
         call.assert_not_called()
+
+
+@pytest.mark.skipif(not which("node"), reason="Node is needed to execute the Lovelace chart generators")
+async def test_chart_plots_normalized_intervals_and_preview_without_filling_gaps(hass, freezer, hass_ws_client):
+    await hass.config.async_set_time_zone("Europe/Copenhagen")
+    assert await async_setup_component(hass, "lovelace", {})
+    client = await hass_ws_client(hass)
+    freezer.move_to("2026-10-25T00:00:00Z")
+    hass.states.async_set(SOURCE, "999", {"today": [
+        slot("2026-10-25T02:00:00+02:00", "2026-10-25T02:15:00+02:00", 1),
+        slot("2026-10-25T02:15:00+02:00", "2026-10-25T02:30:00+02:00", "unknown"),
+        slot("2026-10-25T02:00:00+01:00", "2026-10-25T02:15:00+01:00", -0.5),
+        slot("2026-10-25T02:15:00+01:00", "2026-10-25T02:30:00+01:00", 0),
+    ]})
+    entry = MockConfigEntry(domain=DOMAIN, version=2, data={**BASIC, "price_sensor": SOURCE},
+                            options={"price_ceiling_dkk_per_kwh": 0})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await client.send_json_auto_id({"type": "lovelace/config", "url_path": "ev-charge-planner"})
+    config = (await client.receive_json())["result"]
+    chart = next(card for section in config["views"][0]["sections"] for card in section["cards"]
+                 if card["type"] == "custom:apexcharts-card")
+    assert chart["now"]["show"]
+    assert chart["apex_config"]["xaxis"]["labels"]["datetimeUTC"] is False
+    assert all(series["extend_to"] is False for series in chart["series"])
+    epoch = int(utcnow().timestamp() * 1000)
+    quarter = 15 * 60 * 1000
+    data = {"attributes": dict(hass.states.get(PRICES).attributes), "series": chart["series"], "start": epoch}
+    script = """
+      const {attributes, series, start} = JSON.parse(require('node:fs').readFileSync(0));
+      const end = start + 49 * 3600000;
+      function plot(attributes) {
+        return Object.fromEntries(series.map(s => [s.name,
+          new Function('entity', 'start', 'end', s.data_generator)({attributes}, new Date(start), new Date(end))]));
+      }
+      console.log(JSON.stringify([plot(attributes), plot({})]));
+    """
+    result = await hass.async_add_executor_job(lambda: subprocess.run(
+        ["node", "-e", script], input=json.dumps(data, default=dict),
+        text=True, capture_output=True, check=True, timeout=10,
+    ))
+    plot, empty = json.loads(result.stdout)
+    assert plot["Price"] == [
+        [epoch, 1], [epoch + quarter - 1, 1], [epoch + quarter, None],
+        [epoch + 4 * quarter, -0.5], [epoch + 5 * quarter - 1, -0.5],
+        [epoch + 5 * quarter, 0], [epoch + 6 * quarter - 1, 0], [epoch + 6 * quarter, None],
+    ]
+    assert plot["Preview window"] == [[epoch + 4 * quarter, -0.5], [epoch + 5 * quarter - 1, -0.5]]
+    assert plot["Routine ceiling"] == [[epoch, 0], [epoch + 49 * 3600000, 0]]
+    assert empty == {"Price": [], "Preview window": [], "Routine ceiling": []}

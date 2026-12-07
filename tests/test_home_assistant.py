@@ -710,7 +710,8 @@ async def test_dashboard_shows_armed_watchdog_without_a_controller(hass):
 
 async def render_dashboard_card(hass, title):
     dashboard = await hass.async_add_executor_job(load_yaml, str(DASHBOARD))
-    card, = (card for card in dashboard["views"][0]["cards"] if card.get("title") == title)
+    card, = (card for view in dashboard["views"] for section in view["sections"]
+             for card in section["cards"] if card.get("title") == title)
     return Template(card["content"], hass).async_render(parse_result=False)
 
 
