@@ -1,6 +1,6 @@
 """Exercise the configured price feed through public Home Assistant seams."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 import json
 from shutil import which
 import subprocess
@@ -217,7 +217,7 @@ async def test_existing_entry_keeps_registry_ids_and_can_choose_an_unpublished_s
     preview = next(card for card in cards if card.get("title") == "Grid price preview")
     assert f"'{prices}'" in preview["content"]
     chart = next(card for card in cards if card["type"] == "custom:apexcharts-card")
-    assert {series["entity"] for series in chart["series"]} == {prices}
+    assert {series["entity"] for series in chart["series"]} == {prices, decision}
 
 
 async def test_unplugged_sidebar_preview_and_options_reload(hass, freezer, hass_ws_client):
@@ -254,13 +254,24 @@ async def test_unplugged_sidebar_preview_and_options_reload(hass, freezer, hass_
         await hass.async_block_till_done()
         entry = result["result"]
         text = await card()
+        assert "Unplugged preview" in text
         assert "Cheapest window preview (no routine price ceiling)" in text
+        assert "not a charging schedule" in text
         assert "Plug in before" in text
         assert "02:30 CEST" in text and "02:00 CET" in text
         assert "-0.5 DKK/kWh" in text
         assert "Blank price intervals are unknown" in text
         assert hass.states.get(DECISION).state == "would_wait"
         assert hass.states.get(DECISION).attributes.get("next_start") is None
+
+        freezer.tick(61)
+        hass.states.async_set(BASIC["at_home"], "on")
+        hass.states.async_set(BASIC["plugged_in"], "off")
+        await hass.async_block_till_done()
+        text = await card()
+        assert "Battery level is unverified" in text and "not a charging schedule" in text
+        assert "Plug in before" not in text
+        assert "02:30 CEST" in text and "02:00 CET" in text
 
         alternate = "sensor.alternate_prices"
         hass.states.async_set(alternate, "1", {"today": [
@@ -287,6 +298,60 @@ async def test_unplugged_sidebar_preview_and_options_reload(hass, freezer, hass_
         call.assert_not_called()
 
 
+async def test_unplugged_full_by_preview_distinguishes_unpriced_fallback(hass, freezer, hass_ws_client):
+    assert await async_setup_component(hass, "lovelace", {})
+    client = await hass_ws_client(hass)
+    start = datetime(2026, 12, 3, 10, tzinfo=UTC)
+    freezer.move_to(start)
+    hass.states.async_set(BASIC["battery"], "95")
+    hass.states.async_set(BASIC["at_home"], "on")
+    hass.states.async_set(BASIC["plugged_in"], "off")
+    hass.states.async_set("input_datetime.ev_charge_planner_full_by", "2026-12-03 11:00:00", {
+        "has_date": True, "has_time": True, "timestamp": (start + timedelta(hours=1)).timestamp(),
+    })
+    hass.states.async_set(SOURCE, "2", {"today": [
+        slot("2026-12-03T10:00:00Z", "2026-12-03T10:15:00Z", 3),
+        slot("2026-12-03T10:45:00Z", "2026-12-03T11:00:00Z", -1),
+    ]})
+    entry = MockConfigEntry(domain=DOMAIN, version=2, data={**BASIC, "price_sensor": SOURCE}, options={
+        "price_ceiling_dkk_per_kwh": 0.5,
+        "departure_wall_kwh_per_percent": 0.5, "departure_conservative_kw": 5,
+        "departure_finish_allowance_minutes": 15,
+    })
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await client.send_json_auto_id({"type": "lovelace/config", "url_path": "ev-charge-planner"})
+    config = (await client.receive_json())["result"]
+    card = next(card for section in config["views"][0]["sections"] for card in section["cards"]
+                if card.get("title") == "Grid price preview")
+    text = Template(card["content"], hass).async_render(parse_result=False)
+    assert "Unplugged preview" in text and "not cheap energy" in text
+    decision = hass.states.get(DECISION)
+    assert decision.state == "would_wait"
+    assert decision.attributes["departure_windows"] == []
+    preview = decision.attributes["unplugged_preview"]
+    assert preview["target_percent"] == 100
+    assert [(w["start"], w["end"], w["price_dkk_per_kwh"]) for w in preview["windows"]] == [
+        ("2026-12-03T10:00:00+00:00", "2026-12-03T10:15:00+00:00", 3),
+        ("2026-12-03T10:30:00+00:00", "2026-12-03T10:45:00+00:00", None),
+    ]
+
+    freezer.tick(61)
+    hass.states.async_set(BASIC["at_home"], "on")
+    hass.states.async_set(BASIC["plugged_in"], "off")
+    await hass.async_block_till_done()
+    preview = hass.states.get(DECISION).attributes["unplugged_preview"]
+    assert [w["price_dkk_per_kwh"] for w in preview["windows"]] == [3]
+    text = Template(card["content"], hass).async_render(parse_result=False)
+    assert "Cheapest known window before Full by" in text and "not a charging schedule" in text
+
+    hass.states.async_set(BASIC["battery"], "100")
+    await hass.async_block_till_done()
+    assert "Charge target is already met" in Template(card["content"], hass).async_render()
+    assert hass.states.get(DECISION).attributes["unplugged_preview"]["windows"] == []
+
+
 @pytest.mark.skipif(not which("node"), reason="Node is needed to execute the Lovelace chart generators")
 async def test_chart_plots_normalized_intervals_and_preview_without_filling_gaps(hass, freezer, hass_ws_client):
     await hass.config.async_set_time_zone("Europe/Copenhagen")
@@ -294,10 +359,11 @@ async def test_chart_plots_normalized_intervals_and_preview_without_filling_gaps
     client = await hass_ws_client(hass)
     freezer.move_to("2026-10-25T00:00:00Z")
     hass.states.async_set(SOURCE, "999", {"today": [
-        slot("2026-10-25T02:00:00+02:00", "2026-10-25T02:15:00+02:00", 1),
-        slot("2026-10-25T02:15:00+02:00", "2026-10-25T02:30:00+02:00", "unknown"),
         slot("2026-10-25T02:00:00+01:00", "2026-10-25T02:15:00+01:00", -0.5),
+        slot("2026-10-25T02:15:00+02:00", "2026-10-25T02:30:00+02:00", "unknown"),
+        slot("2026-10-25T02:00:00+02:00", "2026-10-25T02:15:00+02:00", 1),
         slot("2026-10-25T02:15:00+01:00", "2026-10-25T02:30:00+01:00", 0),
+        slot("2026-10-27T02:00:00Z", "2026-10-27T02:15:00Z", 100),
     ]})
     entry = MockConfigEntry(domain=DOMAIN, version=2, data={**BASIC, "price_sensor": SOURCE},
                             options={"price_ceiling_dkk_per_kwh": 0})
@@ -310,29 +376,58 @@ async def test_chart_plots_normalized_intervals_and_preview_without_filling_gaps
                  if card["type"] == "custom:apexcharts-card")
     assert chart["now"]["show"]
     assert chart["apex_config"]["xaxis"]["labels"]["datetimeUTC"] is False
+    assert [series["type"] for series in chart["series"]] == ["column", "area", "area"]
+    assert chart["apex_config"]["tooltip"]["enabledOnSeries"] == [0]
     assert all(series["extend_to"] is False for series in chart["series"])
     epoch = int(utcnow().timestamp() * 1000)
     quarter = 15 * 60 * 1000
-    data = {"attributes": dict(hass.states.get(PRICES).attributes), "series": chart["series"], "start": epoch}
+    data = {
+        "states": {PRICES: dict(hass.states.get(PRICES).attributes), DECISION: {
+            "departure_deadline": "2026-10-25T02:00:00Z",
+            "departure_windows": [
+                slot("2026-10-25T00:00:00Z", "2026-10-25T00:15:00Z", 1),
+                slot("2026-10-25T00:15:00Z", "2026-10-25T00:30:00Z", None),
+                slot("2026-10-25T01:00:00Z", "2026-10-25T01:15:00Z", -0.5),
+            ],
+        }}, "chart": chart, "start": epoch,
+    }
+    for window in data["states"][DECISION]["departure_windows"]:
+        window["price_dkk_per_kwh"] = window.pop("price")
     script = """
-      const {attributes, series, start} = JSON.parse(require('node:fs').readFileSync(0));
+      const {states, chart, start} = JSON.parse(require('node:fs').readFileSync(0));
       const end = start + 49 * 3600000;
-      function plot(attributes) {
-        return Object.fromEntries(series.map(s => [s.name,
-          new Function('entity', 'start', 'end', s.data_generator)({attributes}, new Date(start), new Date(end))]));
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      const color = eval(`(${chart.apex_config.fill.colors[0].slice(5)})`);
+      async function plot(states) {
+        return Promise.all(chart.series.map(s =>
+          new AsyncFunction('entity', 'start', 'end', 'hass', 'moment', s.data_generator)(
+            {attributes: states[s.entity] ?? {}}, new Date(start), new Date(end))));
       }
-      console.log(JSON.stringify([plot(attributes), plot({})]));
+      function colors(data) {
+        return data.map(([x, value], dataPointIndex) => color({value, dataPointIndex, seriesIndex: 0,
+          w: {config: {series: [{data}]}}}));
+      }
+      (async () => {
+        const plotData = await plot(states);
+        const decision = states[chart.series[1].entity];
+        decision.unplugged_preview = {windows: [decision.departure_windows[2]]};
+        console.log(JSON.stringify([plotData, await plot(states), await plot({}), colors(plotData[0]),
+          colors([[start, -3], [start + 1, -3]]), colors([[start, -1], [start + 1, 0], [start + 2, 1]])]));
+      })();
     """
     result = await hass.async_add_executor_job(lambda: subprocess.run(
         ["node", "-e", script], input=json.dumps(data, default=dict),
         text=True, capture_output=True, check=True, timeout=10,
     ))
-    plot, empty = json.loads(result.stdout)
-    assert plot["Price"] == [
-        [epoch, 1], [epoch + quarter - 1, 1], [epoch + quarter, None],
-        [epoch + 4 * quarter, -0.5], [epoch + 5 * quarter - 1, -0.5],
-        [epoch + 5 * quarter, 0], [epoch + 6 * quarter - 1, 0], [epoch + 6 * quarter, None],
-    ]
-    assert plot["Preview window"] == [[epoch + 4 * quarter, -0.5], [epoch + 5 * quarter - 1, -0.5]]
-    assert plot["Routine ceiling"] == [[epoch, 0], [epoch + 49 * 3600000, 0]]
-    assert empty == {"Price": [], "Preview window": [], "Routine ceiling": []}
+    (price, proposed, unknown), preview, empty, colors, equal, symmetric = json.loads(result.stdout)
+    assert price == [[epoch + quarter // 2, 1], [epoch + 9 * quarter // 2, -0.5],
+                     [epoch + 11 * quarter // 2, 0]]
+    assert proposed == [[epoch, 1], [epoch + quarter - 1, 1], [epoch + quarter, None],
+                        [epoch + 4 * quarter, 1], [epoch + 5 * quarter - 1, 1], [epoch + 5 * quarter, None]]
+    assert unknown == [[epoch + quarter, 1], [epoch + 2 * quarter - 1, 1], [epoch + 2 * quarter, None]]
+    assert preview == [price, proposed[3:], []]
+    assert empty == [[], [], []]
+    blue, purple, red = "rgb(37, 99, 235)", "rgb(147, 51, 234)", "rgb(220, 38, 38)"
+    assert colors == [red, blue, "rgb(110, 67, 234)"]
+    assert equal == [purple, purple]
+    assert symmetric == [blue, purple, red]

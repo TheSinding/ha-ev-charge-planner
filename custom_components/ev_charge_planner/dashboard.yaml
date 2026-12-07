@@ -98,37 +98,53 @@ views:
             content: |
               {% set prices = 'sensor.ev_charge_planner_grid_prices' %}
               {% set decision = 'sensor.ev_charge_planner_charge_decision' %}
-              {% set window = state_attr(prices, 'preview_window') %}
+              {% set preview = state_attr(decision, 'unplugged_preview') %}
+              {% set full_by = state_attr(decision, 'departure_deadline') %}
               {% set ceiling = state_attr(prices, 'routine_price_ceiling_dkk_per_kwh') %}
-              {% set known = state_attr(prices, 'slots') | default([], true) | rejectattr('price_dkk_per_kwh', 'none') | list %}
+              {% set known = (states(prices) | int(0)) > 0 %}
+              {% set windows = preview.windows if preview else state_attr(decision, 'departure_windows' if full_by else 'windows') or [] %}
+              {% set first = windows | first | default(none) %}
+              {% set market_window = state_attr(prices, 'preview_window') if not preview and not full_by else none %}
               {% macro local_time(value) -%}
                 {{ (as_datetime(value) | as_local).strftime('%d %b %H:%M %Z') }}
               {%- endmacro %}
-              {% if window %}
+              {% if preview %}
+              **Unplugged preview — if plugged in under Automatic.** {{ preview.status }}
+              This preview is not a start recommendation.
               {% set battery = state_attr(decision, 'battery_percent') %}
-              {% if state_attr(decision, 'at_home') is sameas true and state_attr(decision, 'plugged_in') is sameas false and battery is number
-                    and state_attr(decision, 'minimum_charge_reserve_percent') <= battery < state_attr(decision, 'routine_charge_target_percent') %}
-              {% if now() < as_datetime(window.start) %}
-              **Plug in before {{ local_time(window.start) }}** to be connected for this window.
-              {% elif now() < as_datetime(window.end) %}
-              **The cheap window is open until {{ local_time(window.end) }}.** Plug in to be connected for the rest of it.
+              {% if first and first.price_dkk_per_kwh is number and battery is number
+                    and (full_by or battery >= state_attr(decision, 'minimum_charge_reserve_percent')) %}
+              {% if now() < as_datetime(first.start) %}
+              **Plug in before {{ local_time(first.start) }}** to be connected for this window.
+              {% elif now() < as_datetime(first.end) %}
+              **This window is open until {{ local_time(first.end) }}.** Plug in to be connected for the rest of it.
               {% endif %}
               {% endif %}
+              {% endif %}
+              {% if (preview and preview.kind == 'window' and first) or market_window %}
+              {% set window = market_window or first %}
 
-              **{{ 'Cheapest window preview (no routine price ceiling)' if ceiling is none else 'Cheapest window within the routine price ceiling' }}**
-
+              **{{ 'Cheapest known window before Full by' if full_by else 'Cheapest window preview (no routine price ceiling)' if ceiling is none else 'Cheapest window within the routine price ceiling' }}**
               {{ local_time(window.start) }} → {{ local_time(window.end) }} · {{ '%g' | format(window.price_dkk_per_kwh) }} DKK/kWh
-              {% elif not known %}
+              {% if market_window %}Informational only — not a charging schedule.{% endif %}
+              {% elif first %}
+              Next proposed window: {{ local_time(first.start) }} → {{ local_time(first.end) }} · {{ '%g DKK/kWh' | format(first.price_dkk_per_kwh) if first.price_dkk_per_kwh is number else 'Unknown price' }}
+              {% endif %}
+              {% if windows | selectattr('price_dkk_per_kwh', 'none') | list %}
+              **Unknown-price charging time is a Full by fallback, not cheap energy.**
+              {% endif %}
+              {% if not known %}
               **No known future prices.** Check the configured sensor or wait for publication.
-              {% else %}
+              {% elif not preview and not full_by and not market_window and ceiling is number %}
               **No known future slot meets the routine price ceiling.**
               {% endif %}
-              {% if ceiling is number %}
-
+              {% if full_by %}
+              Full by: {{ local_time(full_by) }} · Required charging is not limited by the routine ceiling.
+              {% elif ceiling is number %}
               Routine ceiling: {{ '%g' | format(ceiling) }} DKK/kWh
               {% endif %}
 
-              Informational only — not a charging plan or start recommendation. Blank price intervals are unknown.
+              Blue to red: cheapest to most expensive. Blank price intervals are unknown.
           - type: custom:apexcharts-card
             graph_span: 49h
             span:
@@ -141,68 +157,103 @@ views:
             now:
               show: true
               label: Now
+            all_series_config:
+              show:
+                legend_value: false
             apex_config:
               chart:
                 height: 245
+                animations:
+                  enabled: false
+              plotOptions:
+                bar:
+                  columnWidth: 2px
+              # A hairline at the baseline keeps a real zero distinct from a missing price.
+              stroke:
+                colors: [transparent]
+              yaxis:
+                - title:
+                    text: DKK/kWh
+                  min: 'EVAL:(min) => Math.min(0, min)'
+                  max: 'EVAL:(max) => Math.max(0.1, 1.15 * max)'
+                # Apex draws areas behind columns. A reversed scale makes a thin top band.
+                - &schedule_axis {show: false, min: 0, max: 22, reversed: true}
+                - *schedule_axis
               xaxis:
                 labels:
                   datetimeUTC: false
-              yaxis:
-                title:
-                  text: DKK/kWh
               tooltip:
                 shared: false
+                enabledOnSeries: [0]
+                x:
+                  formatter: |
+                    EVAL:(time) => new Date(time).toLocaleString(undefined, {
+                      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset'
+                    })
+              # v2.2.3 rebuilds `colors` on update. Apex's column fill callback survives
+              # those updates and reads the displayed [timestamp, value] tuples.
+              fill:
+                colors:
+                  - |
+                    EVAL:({ value, seriesIndex, w }) => {
+                      const prices = w.config.series[seriesIndex].data.map(point => point[1]);
+                      const low = Math.min(...prices), high = Math.max(...prices);
+                      const t = high === low ? 0.5 : Number.isFinite(high - low)
+                        ? (value - low) / (high - low) : (value / 2 - low / 2) / (high / 2 - low / 2);
+                      const blue = [37, 99, 235], purple = [147, 51, 234], red = [220, 38, 38];
+                      const [from, to, mix] = t <= 0.5 ? [blue, purple, 2 * t] : [purple, red, 2 * t - 1];
+                      return `rgb(${from.map((channel, i) => Math.round(channel + (to[i] - channel) * mix)).join(', ')})`;
+                    }
+                  - &proposed_color '#008577'
+                  - &unknown_price_color '#71717a'
             series:
               - entity: sensor.ev_charge_planner_grid_prices
                 name: Price
                 unit: DKK/kWh
-                type: line
-                curve: straight
-                stroke_width: 2
+                type: column
+                color: '#9333ea'
+                stroke_width: 0.5
                 extend_to: false
                 data_generator: |
-                  const points = [];
-                  let lastEnd;
-                  // Slots are sorted, non-overlapping UTC intervals. Null breaks the line.
-                  for (const slot of entity.attributes.slots ?? []) {
-                    const price = slot.price_dkk_per_kwh;
-                    if (!Number.isFinite(price)) continue;
+                  return (entity.attributes.slots ?? []).flatMap(slot => {
                     const from = Math.max(Date.parse(slot.start), +start);
                     const to = Math.min(Date.parse(slot.end), +end);
-                    if (from >= to) continue;
-                    if (lastEnd !== undefined && lastEnd < from) points.push([lastEnd, null]);
-                    // Hold the price through the last millisecond of this exclusive interval.
-                    points.push([from, price], [to - 1, price]);
-                    lastEnd = to;
-                  }
-                  if (lastEnd !== undefined) points.push([lastEnd, null]);
-                  return points;
-              - entity: sensor.ev_charge_planner_grid_prices
-                name: Preview window
-                unit: DKK/kWh
-                type: line
+                    const price = slot.price_dkk_per_kwh;
+                    return from < to && Number.isFinite(price) ? [[(from + to) / 2, price]] : [];
+                  });
+              - entity: sensor.ev_charge_planner_charge_decision
+                name: Proposed window
+                type: area
+                color: *proposed_color
                 curve: straight
-                color: var(--success-color)
-                stroke_width: 5
+                stroke_width: 0
                 extend_to: false
                 data_generator: |
-                  const window = entity.attributes.preview_window;
-                  if (!window) return [];
-                  const from = Math.max(Date.parse(window.start), +start);
-                  const to = Math.min(Date.parse(window.end), +end);
-                  return from < to ? [[from, window.price_dkk_per_kwh], [to - 1, window.price_dkk_per_kwh]] : [];
-              - entity: sensor.ev_charge_planner_grid_prices
-                name: Routine ceiling
-                unit: DKK/kWh
-                type: line
+                  const a = entity.attributes;
+                  const windows = a.unplugged_preview?.windows ?? (a.departure_deadline ? a.departure_windows : a.windows) ?? [];
+                  return windows.filter(w => Number.isFinite(w.price_dkk_per_kwh)).flatMap((w, i, priced) => {
+                    const from = Math.max(Date.parse(w.start), +start);
+                    const to = Math.min(Date.parse(w.end), +end);
+                    if (from >= to) return [];
+                    const points = [[from, 1], [to - 1, 1]];
+                    if (Date.parse(priced[i + 1]?.start) !== to) points.push([to, null]);
+                    return points;
+                  });
+              - entity: sensor.ev_charge_planner_charge_decision
+                name: Proposed · unknown price
+                type: area
+                color: *unknown_price_color
                 curve: straight
-                color: var(--secondary-text-color)
-                stroke_width: 1
-                stroke_dash: 5
+                stroke_width: 0
                 extend_to: false
                 data_generator: |
-                  const ceiling = entity.attributes.routine_price_ceiling_dkk_per_kwh;
-                  return Number.isFinite(ceiling) ? [[+start, ceiling], [+end, ceiling]] : [];
+                  const a = entity.attributes;
+                  const windows = a.unplugged_preview?.windows ?? a.departure_windows ?? [];
+                  return windows.filter(w => w.price_dkk_per_kwh === null).flatMap(w => {
+                    const from = Math.max(Date.parse(w.start), +start);
+                    const to = Math.min(Date.parse(w.end), +end);
+                    return from < to ? [[from, 1], [to - 1, 1], [to, null]] : [];
+                  });
       - type: grid
         cards:
           - type: heading

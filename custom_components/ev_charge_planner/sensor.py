@@ -29,6 +29,7 @@ from . import CURRENT_CAP_KEYS, CURRENT_ENTITY_KEYS, MANUAL_OVERRIDE_CHANGED
 from .current import CurrentCaps, CurrentObservations, decide_current
 from .departure import DepartureRequest, DepartureTiming, plan_departure
 from .grid_price_sensor import PRICES_UPDATED, GridPriceFeed, GridPriceSensor
+from .grid_prices import preview_price_window
 from .migration import full_by_entities
 from .planner import (
     ROUTINE_CHARGE_TARGET,
@@ -68,6 +69,7 @@ class DecisionSensor(SensorEntity):
     _attr_name = "EV Charge Planner Charge Decision"
     _attr_unique_id = "ev_charge_planner_charge_decision"
     _attr_should_poll = False
+    _unrecorded_attributes = frozenset({"unplugged_preview"})
 
     def __init__(self, entry, prices):
         self._entry = entry
@@ -236,23 +238,26 @@ class DecisionSensor(SensorEntity):
         self._departure_timer = None
         self._replan(dt_util.utcnow())
 
-    def _plan_full_by(self, observations, now, manual_override):
-        self._cancel_departure_timer()
+    def _full_by_request(self, now):
         sample = next((self._input_states[key] for key in self._departure_inputs if key in self._input_states), None)
         if not sample or sample[0].state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
-            return None, {}
+            return None
         attrs = sample[0].attributes
         if not (attrs.get("has_date") and attrs.get("has_time")):
-            return None, {}
+            return None
         try:
             deadline = datetime.fromtimestamp(attrs["timestamp"], UTC)
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
-            return None, {}
-        if deadline <= now:
-            return None, {}
+            return None
+        return DepartureRequest(100, deadline) if deadline > now else None
 
+    def _plan_full_by(self, observations, now, manual_override, request):
+        self._cancel_departure_timer()
+        if request is None:
+            return None, {}
+        deadline = request.deadline
         plan = plan_departure(
-            observations, DepartureRequest(100, deadline), self._departure_timing, now, self._prices.slots,
+            observations, request, self._departure_timing, now, self._prices.slots,
             manual_override=manual_override,
         )
         wake = [deadline]
@@ -290,6 +295,70 @@ class DecisionSensor(SensorEntity):
             persistent_notification.async_dismiss(self.hass, PAUSE_WARNING)
             self._warned_deadline = None
 
+    def _unplugged_preview(self, observations, now, request):
+        """Display-only what-if; never schedule timers or use assumed solar power."""
+        battery = observations.battery_percent
+        target = request.target_percent if request else ROUTINE_CHARGE_TARGET
+        ceiling = None if request else self._routine_policy.price_ceiling_dkk_per_kwh
+        routine_estimate = (
+            self._policy.solar is not None or self._routine_policy.wall_kwh_per_percent is not None
+        )
+        slots = self._prices.slots
+        windows = ()
+        kind = "schedule"
+        if battery is not None and battery >= target:
+            status = "Charge target is already met."
+        elif request and battery is not None:
+            plan = plan_departure(
+                Observations(battery, True, True), request, self._departure_timing, now, slots,
+            )
+            windows = plan.windows
+            status = (
+                "Full by is estimated infeasible." if plan.deadline_infeasible
+                else "Estimated schedule for Full by."
+            )
+        elif request or battery is None or ceiling is None or not routine_estimate:
+            kind = "window"
+            if request:
+                cutoff = request.deadline - self._departure_timing.finish_allowance
+                slots = [replace(slot, end=min(slot.end, cutoff)) for slot in slots
+                         if slot.start < cutoff]
+            window = preview_price_window(slots, now, ceiling)
+            windows = (window,) if window else ()
+            if battery is None:
+                status = "Battery level is unverified; not a charging schedule."
+            elif not routine_estimate:
+                status = "Charging estimate is not configured; not a charging schedule."
+            else:
+                status = "No routine grid price ceiling is set; not a charging schedule."
+            if not window and request:
+                status += " No known price slot before the Full by charging cutoff."
+            elif not window and ceiling is not None:
+                status += " No known future slot meets the routine price ceiling."
+        elif battery < self._policy.minimum_charge_reserve:
+            status = "Below the Minimum Charge Reserve; charging would not wait for cheap prices."
+        else:
+            plan = plan_routine_grid(
+                Observations(battery, True, True), self._routine_policy, now, slots,
+                coverage_end=self._prices.coverage_end, reserve_policy=self._policy,
+            )
+            windows = plan.windows
+            if not windows:
+                status = "No known future slot meets the routine price ceiling."
+            elif plan.predicted_finish:
+                status = "Estimated schedule for the Routine Charge Target."
+            else:
+                status = "Eligible windows do not cover the energy needed for the Routine Charge Target."
+        return {
+            "kind": kind,
+            "status": status,
+            "target_percent": target,
+            "windows": [
+                {"start": max(now, window.start).isoformat(), "end": window.end.isoformat(),
+                 "price_dkk_per_kwh": window.price_dkk_per_kwh} for window in windows
+            ],
+        }
+
     def _fresh_value(self, entity_id, now):
         return state.state if (state := self._fresh_state(entity_id, now)) else None
 
@@ -321,8 +390,9 @@ class DecisionSensor(SensorEntity):
             self._read_power(self._charger_power, now),
         )
         manual_override = self._entry.runtime_data or ManualOverride.AUTOMATIC
+        request = self._full_by_request(now) if self._departure_timing else None
         departure, departure_attributes = (
-            self._plan_full_by(observations, now, manual_override)
+            self._plan_full_by(observations, now, manual_override, request)
             if self._departure_timing else (None, {})
         )
         if departure is None and manual_override == ManualOverride.AUTOMATIC:
@@ -448,6 +518,10 @@ class DecisionSensor(SensorEntity):
             )
         if self._writer is not None and self._entry.runtime_data is not None:
             self._apply_decision(now, observations, selected, current, current_inputs, departure is not None)
+        if observations.at_home is True and observations.plugged_in is False:
+            self._attr_extra_state_attributes["unplugged_preview"] = self._unplugged_preview(
+                observations, now, request,
+            )
 
     def _apply_decision(self, now, observations, plan, current, measured, required_departure):
         writer = self._writer

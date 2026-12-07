@@ -652,6 +652,43 @@ async def test_writer_honors_manual_pause_even_below_the_reserve(hass):
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize("active", [False, True])
+async def test_unplugged_grid_preview_cannot_request_current_or_actuate(hass, freezer, active):
+    start = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    freezer.move_to(start)
+    report_writer_sample(hass, charging=False)
+    hass.states.async_set(BATTERY, "78")
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(PRICE_SOURCE, "1", {"today": [
+        {"start": (start + timedelta(minutes=15 * i)).isoformat(),
+         "end": (start + timedelta(minutes=15 * (i + 1))).isoformat(), "price": price}
+        for i, price in enumerate((-1, 2, 0.1))
+    ]})
+    calls = await setup_writer_smoke(hass, active=active, options={
+        "price_ceiling_dkk_per_kwh": 0.5, "wall_kwh_per_percent": 1,
+    })
+    decision = hass.states.get(DECISION)
+    preview = decision.attributes["unplugged_preview"]
+    assert preview["target_percent"] == 80
+    assert [window["start"] for window in preview["windows"]] == [
+        "2026-12-03T10:00:00+00:00", "2026-12-03T10:30:00+00:00",
+    ]
+    assert decision.state == ("wait" if active else "would_wait")
+    assert decision.attributes["reason"] == "The car is unplugged."
+    assert decision.attributes["requested_current_a"] == 0
+    assert decision.attributes["can_send_commands"] is active
+    assert decision.attributes.get("next_start") is None
+    assert not calls
+
+    hass.states.async_set(PLUG, "on")
+    await hass.async_block_till_done()
+    decision = hass.states.get(DECISION)
+    assert "unplugged_preview" not in decision.attributes
+    assert decision.state == ("charge_now" if active else "would_charge_now")
+    assert [action for action, _ in calls] == (["set_current"] if active else [])
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 async def test_default_shadow_never_calls_available_simulated_actuators(hass):
     calls = await install_writer_smoke(hass, active=False, charging=True)
     decision = hass.states.get(DECISION)
