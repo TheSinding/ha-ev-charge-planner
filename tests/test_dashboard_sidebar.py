@@ -51,6 +51,15 @@ async def test_sidebar_lifecycle(hass, hass_ws_client, existing_panel, freezer):
         assert charging["type"] == diagnostics["type"] == "sections"
         assert [charging["path"], diagnostics["path"]] == ["charging", "diagnostics"]
         cards = view_cards(charging)
+        controls = next(card for card in cards if card.get("title") == "Planning controls")
+        full_by = "input_datetime.ev_charge_planner_full_by"
+        assert hass.states.get(full_by) is None
+        assert controls["entities"][0] == {
+            "type": "conditional",
+            "conditions": [{"condition": "state", "entity": full_by,
+                            "state_not": ["unknown", "unavailable"]}],
+            "row": {"entity": full_by, "name": "Full by (optional)"},
+        }
         detail = view_cards(diagnostics)
         assert {card["type"] for card in detail} == {"heading", "markdown", "history-graph", "logbook"}
         bubbles = {card["name"]: card for card in cards if card["type"] == "custom:bubble-card"}

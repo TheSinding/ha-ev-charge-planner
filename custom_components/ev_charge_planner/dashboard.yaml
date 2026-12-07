@@ -218,8 +218,14 @@ views:
             title: Planning controls
             show_header_toggle: false
             entities:
-              - entity: input_datetime.ev_charge_planner_full_by
-                name: Full by (optional)
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_datetime.ev_charge_planner_full_by
+                    state_not: [unknown, unavailable]
+                row:
+                  entity: input_datetime.ev_charge_planner_full_by
+                  name: Full by (optional)
               - type: weblink
                 name: Edit routine grid price ceiling in integration options
                 url: /config/integrations

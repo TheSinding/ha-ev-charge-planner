@@ -201,7 +201,8 @@ async def test_existing_entry_keeps_registry_ids_and_can_choose_an_unpublished_s
     assert charging["path"] == "fabia"  # Preserve bookmarked v1 dashboard URLs.
     cards = [card for section in charging["sections"] for card in section["cards"]]
     controls = next(card for card in cards if card.get("title") == "Planning controls")
-    assert [row["entity"] for row in controls["entities"] if "entity" in row] == [old_helper]
+    full_by_row = next(row for row in controls["entities"] if row["type"] == "conditional")
+    assert full_by_row["conditions"][0]["entity"] == full_by_row["row"]["entity"] == old_helper
     select = next(card for card in cards if card.get("card_type") == "select")
     assert select["entity"] == override
     gauge = next(card for card in cards if card["type"] == "gauge")
